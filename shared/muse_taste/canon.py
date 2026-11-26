@@ -10,6 +10,8 @@ A canonical key is the strongest identifier known for an item, in this order:
   yt:dQw4w9WgXcQ / ytchannel:UC...     (YouTube)
   track:<artist>|<title>               (normalised, so Spotify, SoundCloud and Navidrome agree)
   book:isbn:<isbn> / book:<author>|<title>
+  igdb:<id> / game:steam:<appid>       (games: IGDB when known, else the store id, so the same
+                                        Steam game agrees whichever Umbra profile owns it)
   <source>:<source_item_id>            (fallback: no shared identifier yet)
 """
 
@@ -31,7 +33,13 @@ DOMAIN_OF: dict[str, str] = {
     "track": "music",
     "audiobook": "books",
     "ebook": "books",
+    "game": "games",
 }
+
+# Store prefixes a game's source_item_id may carry ("steam:1245620"); the store id is a real
+# shared identity, unlike a host-local id.
+GAME_STORES = frozenset({"steam", "gog", "epic", "egs", "xbox", "msstore", "ea", "origin", "ubisoft", "uplay", "battlenet", "itch",
+                         "humble", "amazon", "psn", "switch"})
 
 _TMDB_KIND = {"movie": "movie", "series": "tv", "series_episode": "tv"}
 
@@ -80,7 +88,7 @@ def external_ids(metadata: dict) -> dict[str, str]:
         for k, v in src.items():
             if v not in (None, ""):
                 out[k.lower()] = str(v)
-    for k in ("tmdb", "imdb", "tvdb"):
+    for k in ("tmdb", "imdb", "tvdb", "igdb"):
         v = metadata.get(f"{k}_id")
         if v not in (None, "") and k not in out:
             out[k] = str(v)
@@ -131,6 +139,14 @@ def canon_key(source: str, source_item_id: str | None, item_type: str, metadata:
         if author and title:
             return f"book:{author}|{title}"
 
+    if item_type == "game":
+        igdb = ids.get("igdb") or md.get("igdb_id")
+        if igdb not in (None, ""):
+            return f"igdb:{igdb}"
+        store, _, sid = (source_item_id or "").partition(":")
+        if sid and store.lower() in GAME_STORES:
+            return f"game:{store.lower()}:{sid}"
+
     return f"{source}:{source_item_id}"
 
 
@@ -156,4 +172,4 @@ def parent_canon_key(source: str, item_type: str, metadata: dict | None) -> str 
 
 def is_weak_key(key: str) -> bool:
     """True while a key is still a placeholder the resolver should try to upgrade."""
-    return not key.startswith(("tmdb:", "yt:", "ytchannel:", "track:", "book:"))
+    return not key.startswith(("tmdb:", "yt:", "ytchannel:", "track:", "book:", "igdb:", "game:"))

@@ -2,7 +2,7 @@
  "openapi": "3.1.0",
  "info": {
   "title": "Muse Ingestion API",
-  "version": "0.1.0"
+  "version": "0.2.0"
  },
  "paths": {
   "/healthz": {
@@ -30,7 +30,7 @@
   "/events": {
    "post": {
     "summary": "Ingest Event",
-    "description": "Adapters POST here, authenticated with their own X-Muse-Api-Key.\n\nThe key determines `source` server-side \u2014 an adapter cannot claim to be a\ndifferent source than the one it was issued a key for, even if it lies in\nthe request body's `source` field. This is intentional defense against a\ncompromised adapter spoofing another source's events.",
+    "description": "Adapters POST here, authenticated with their own X-Muse-Api-Key.\n\nThe key determines `source` server-side — an adapter cannot claim to be a\ndifferent source than the one it was issued a key for, even if it lies in\nthe request body's `source` field. This is intentional defense against a\ncompromised adapter spoofing another source's events.",
     "operationId": "ingest_event_events_post",
     "parameters": [
      {
@@ -80,10 +80,291 @@
      }
     }
    }
+  },
+  "/events/batch": {
+   "post": {
+    "summary": "Ingest Batch",
+    "description": "A JSON list of events, or {\"events\": [...]} (the form Vesper and Mono send).",
+    "operationId": "ingest_batch_events_batch_post",
+    "parameters": [
+     {
+      "name": "x-muse-api-key",
+      "in": "header",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "X-Muse-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "anyOf": [
+         {
+          "type": "array",
+          "items": {
+           "$ref": "#/components/schemas/Event"
+          }
+         },
+         {
+          "$ref": "#/components/schemas/EventBatch"
+         }
+        ],
+        "title": "Body"
+       }
+      }
+     }
+    },
+    "responses": {
+     "202": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Ingest Batch Events Batch Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/answers": {
+   "post": {
+    "summary": "Answers",
+    "description": "Answers are optional: Muse works the same whether or not anyone answers its questions.",
+    "operationId": "answers_answers_post",
+    "parameters": [
+     {
+      "name": "x-muse-api-key",
+      "in": "header",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "X-Muse-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "anyOf": [
+         {
+          "$ref": "#/components/schemas/OnboardingAnswer"
+         },
+         {
+          "$ref": "#/components/schemas/PairAnswer"
+         },
+         {
+          "$ref": "#/components/schemas/AbandonAnswer"
+         },
+         {
+          "$ref": "#/components/schemas/InterestAnswer"
+         },
+         {
+          "$ref": "#/components/schemas/ReasonFeedback"
+         },
+         {
+          "$ref": "#/components/schemas/TagAnswer"
+         },
+         {
+          "$ref": "#/components/schemas/Dismiss"
+         }
+        ],
+        "title": "Body"
+       }
+      }
+     }
+    },
+    "responses": {
+     "202": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Answers Answers Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/import/{kind}": {
+   "post": {
+    "summary": "Import History",
+    "operationId": "import_history_import__kind__post",
+    "parameters": [
+     {
+      "name": "kind",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Kind"
+      }
+     },
+     {
+      "name": "user_id",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "User Id"
+      }
+     },
+     {
+      "name": "filename",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "description": "original file name; parsers use it to recognise the export file",
+       "default": "upload",
+       "title": "Filename"
+      },
+      "description": "original file name; parsers use it to recognise the export file"
+     },
+     {
+      "name": "profile",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "Netflix: only this profile's viewing",
+       "title": "Profile"
+      },
+      "description": "Netflix: only this profile's viewing"
+     },
+     {
+      "name": "x-muse-api-key",
+      "in": "header",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "X-Muse-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "202": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Import History Import  Kind  Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
   }
  },
  "components": {
   "schemas": {
+   "AbandonAnswer": {
+    "properties": {
+     "kind": {
+      "type": "string",
+      "const": "abandon",
+      "title": "Kind"
+     },
+     "user_id": {
+      "type": "string",
+      "title": "User Id"
+     },
+     "item_type": {
+      "type": "string",
+      "title": "Item Type",
+      "default": "movie"
+     },
+     "question_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Question Id"
+     },
+     "canon_key": {
+      "type": "string",
+      "title": "Canon Key"
+     },
+     "reason": {
+      "type": "string",
+      "enum": [
+       "not_for_me",
+       "not_in_mood",
+       "too_slow",
+       "too_intense",
+       "will_finish_later",
+       "watched_elsewhere",
+       "bad_quality"
+      ],
+      "title": "Reason"
+     }
+    },
+    "type": "object",
+    "required": [
+     "kind",
+     "user_id",
+     "canon_key",
+     "reason"
+    ],
+    "title": "AbandonAnswer"
+   },
    "Action": {
     "type": "string",
     "enum": [
@@ -100,11 +381,42 @@
      "trailer_played",
      "requested",
      "rated",
+     "impression",
      "cataloged",
      "unfavorited",
-     "added_to_playlist"
+     "added_to_playlist",
+     "chose",
+     "passed_over",
+     "abandon_reason",
+     "interest_feedback",
+     "reason_feedback"
     ],
     "title": "Action"
+   },
+   "Dismiss": {
+    "properties": {
+     "kind": {
+      "type": "string",
+      "const": "dismiss",
+      "title": "Kind"
+     },
+     "user_id": {
+      "type": "string",
+      "title": "User Id"
+     },
+     "question_id": {
+      "type": "string",
+      "title": "Question Id"
+     }
+    },
+    "type": "object",
+    "required": [
+     "kind",
+     "user_id",
+     "question_id"
+    ],
+    "title": "Dismiss",
+    "description": "'Don't ask me this': closes the question, writes no taste data."
    },
    "Event": {
     "properties": {
@@ -200,6 +512,22 @@
     ],
     "title": "Event"
    },
+   "EventBatch": {
+    "properties": {
+     "events": {
+      "items": {
+       "$ref": "#/components/schemas/Event"
+      },
+      "type": "array",
+      "title": "Events"
+     }
+    },
+    "type": "object",
+    "required": [
+     "events"
+    ],
+    "title": "EventBatch"
+   },
    "HTTPValidationError": {
     "properties": {
      "detail": {
@@ -213,6 +541,44 @@
     "type": "object",
     "title": "HTTPValidationError"
    },
+   "InterestAnswer": {
+    "properties": {
+     "kind": {
+      "type": "string",
+      "const": "interest",
+      "title": "Kind"
+     },
+     "user_id": {
+      "type": "string",
+      "title": "User Id"
+     },
+     "question_id": {
+      "type": "string",
+      "title": "Question Id"
+     },
+     "response": {
+      "type": "string",
+      "enum": [
+       "more",
+       "keep",
+       "less",
+       "break",
+       "no_break",
+       "bring_back",
+       "moved_on"
+      ],
+      "title": "Response"
+     }
+    },
+    "type": "object",
+    "required": [
+     "kind",
+     "user_id",
+     "question_id",
+     "response"
+    ],
+    "title": "InterestAnswer"
+   },
    "ItemType": {
     "type": "string",
     "enum": [
@@ -223,10 +589,166 @@
      "track",
      "audiobook",
      "ebook",
+     "game",
      "search_query",
      "chat"
     ],
     "title": "ItemType"
+   },
+   "OnboardingAnswer": {
+    "properties": {
+     "kind": {
+      "type": "string",
+      "const": "onboarding",
+      "title": "Kind"
+     },
+     "user_id": {
+      "type": "string",
+      "title": "User Id"
+     },
+     "item_type": {
+      "type": "string",
+      "title": "Item Type",
+      "default": "movie"
+     },
+     "question_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Question Id"
+     },
+     "loved": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "title": "Loved"
+     },
+     "liked": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "title": "Liked"
+     },
+     "disliked": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "title": "Disliked"
+     }
+    },
+    "type": "object",
+    "required": [
+     "kind",
+     "user_id"
+    ],
+    "title": "OnboardingAnswer"
+   },
+   "PairAnswer": {
+    "properties": {
+     "kind": {
+      "type": "string",
+      "const": "this_or_that",
+      "title": "Kind"
+     },
+     "user_id": {
+      "type": "string",
+      "title": "User Id"
+     },
+     "item_type": {
+      "type": "string",
+      "title": "Item Type",
+      "default": "movie"
+     },
+     "question_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Question Id"
+     },
+     "a": {
+      "type": "string",
+      "title": "A"
+     },
+     "b": {
+      "type": "string",
+      "title": "B"
+     },
+     "answer": {
+      "type": "string",
+      "enum": [
+       "a",
+       "b",
+       "both",
+       "neither",
+       "skip"
+      ],
+      "title": "Answer"
+     }
+    },
+    "type": "object",
+    "required": [
+     "kind",
+     "user_id",
+     "a",
+     "b",
+     "answer"
+    ],
+    "title": "PairAnswer"
+   },
+   "ReasonFeedback": {
+    "properties": {
+     "kind": {
+      "type": "string",
+      "const": "reason",
+      "title": "Kind"
+     },
+     "user_id": {
+      "type": "string",
+      "title": "User Id"
+     },
+     "reason_id": {
+      "type": "string",
+      "maxLength": 300,
+      "title": "Reason Id"
+     },
+     "response": {
+      "type": "string",
+      "enum": [
+       "not_relevant",
+       "more",
+       "less",
+       "restore"
+      ],
+      "title": "Response"
+     },
+     "item_type": {
+      "type": "string",
+      "title": "Item Type",
+      "default": "movie"
+     }
+    },
+    "type": "object",
+    "required": [
+     "kind",
+     "user_id",
+     "reason_id",
+     "response"
+    ],
+    "title": "ReasonFeedback",
+    "description": "Feedback on a reason Muse gave (each recommendation's reason_details[].id), e.g.\n{\"reason_id\": \"anchor:<key>\", \"response\": \"not_relevant\"}: stop basing recommendations on\nthat title; {\"reason_id\": \"tag:d:denis villeneuve\", \"response\": \"less\"};\n{\"reason_id\": \"interest:<key>\", \"response\": \"more\"}. \"restore\" undoes a correction."
    },
    "Source": {
     "type": "string",
@@ -239,16 +761,57 @@
      "navidrome",
      "audiobookshelf",
      "mono",
+     "umbra",
+     "vesper",
      "muse",
      "catalog",
-     "spotify",
+     "app",
      "youtube",
+     "spotify",
+     "soundcloud",
      "goodreads",
      "storygraph",
-     "soundcloud",
-     "app"
+     "letterboxd",
+     "imdb",
+     "netflix",
+     "trakt"
     ],
     "title": "Source"
+   },
+   "TagAnswer": {
+    "properties": {
+     "kind": {
+      "type": "string",
+      "const": "tag",
+      "title": "Kind"
+     },
+     "user_id": {
+      "type": "string",
+      "title": "User Id"
+     },
+     "question_id": {
+      "type": "string",
+      "title": "Question Id"
+     },
+     "response": {
+      "type": "string",
+      "enum": [
+       "love",
+       "fine",
+       "not_for_me"
+      ],
+      "title": "Response"
+     }
+    },
+    "type": "object",
+    "required": [
+     "kind",
+     "user_id",
+     "question_id",
+     "response"
+    ],
+    "title": "TagAnswer",
+    "description": "Answer to a critiquing question about a tag (queued kind `tag`)."
    },
    "ValidationError": {
     "properties": {

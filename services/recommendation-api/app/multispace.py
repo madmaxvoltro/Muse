@@ -31,6 +31,7 @@ from muse_schema import moods as M
 from muse_schema.storage import fetch_open, item_bid
 from qdrant_client.http.models import FieldCondition, Filter, MatchAny, MatchValue
 
+from . import games as G
 from .candidates import genre_features, get_owned_item_ids, get_user_genre_stats, resolve_taste_vector
 from .context import Ctx
 from .scoring import Candidate, confidence
@@ -53,6 +54,7 @@ WEIGHTS = {
     "similarity": 0.28, "facet_fit": 0.14, "audio_sim": 0.14, "behavior_sim": 0.08, "cooccur": 0.08,
     "preference": 0.08, "context_fit": 0.05, "mood_fit": 0.16, "recency_of_similar": 0.05,
     "within_user_popularity": 0.04, "completion_rate": 0.04, "confidence": 0.05, "freshness": 0.03, "goal_fit": 0.08,
+    "anchor_sim": 0.12,  # games: closeness to a game you played a lot lately ("Because you played X")
 }
 FEATURES = tuple(WEIGHTS)
 
@@ -114,6 +116,7 @@ class Person:
     goals: list[dict] = field(default_factory=list)
     heard_titles: set[str] = field(default_factory=set)  # from imports (Spotify...): same song, other source
     exclude_heard: bool = True
+    games: G.GameState | None = None  # item_type game: the person's library and "because you played" anchors
 
 
 @dataclass
@@ -126,6 +129,8 @@ class Item(Candidate):
     artist: str = ""
     payload: dict = field(default_factory=dict)
     goal: str | None = None
+    because: dict | None = None  # games: {"source", "source_item_id", "title", "similarity"} of the anchor it is closest to
+    installed: bool | None = None  # games from a library source: installed on the host (None: unknown)
     tv: list[float] | None = None  # text / sound / behaviour vectors, for sequencing
     av: list[float] | None = None
     bv: list[float] | None = None
@@ -191,6 +196,10 @@ async def load_person(conn, qd, canonical: uuid.UUID, group: list[uuid.UUID], it
             "WHERE user_id = ANY($1::uuid[]) AND item_type = $2 "
             "AND source = ANY($3::text[]) AND action IN ('completed', 'favorited', 'rated', 'skipped', 'played')",
             group, item_type, list(IMPORT_SOURCES)) if r["metadata"].get("title")}
+    if item_type == G.GAME:
+        from datetime import datetime, timezone
+
+        p.games = await G.load_state(conn, qd, group, now=datetime.now(timezone.utc))
     p.recent_positive = [f"{r['source']}:{r['source_item_id']}" for r in await fetch_open(
         conn,
         "SELECT source, source_item_id, metadata FROM event WHERE user_id = ANY($1::uuid[]) AND item_type = $2 AND action_weight > 0 "
@@ -220,8 +229,9 @@ def _query(qd, collection: str, vector, flt: Filter | None, limit: int) -> list[
 
 
 async def generate(conn, qd, p: Person, ctx: Ctx, *, sources=None, exclude_sources=None, exclude: set[str] | None = None,
-                   seeds: list[tuple[str, str]] | None = None) -> dict[str, set[str]]:
-    """key -> generators that proposed it."""
+                   seeds: list[tuple[str, str]] | None = None, installed: bool | None = None) -> dict[str, set[str]]:
+    """key -> generators that proposed it. Games: only what the person's library holds (library
+    sources), and with `installed` only what is (not) installed."""
     found: dict[str, set[str]] = defaultdict(set)
     t = p.item_type
     flt = _filter(t, sources, exclude_sources)
@@ -268,9 +278,19 @@ async def generate(conn, qd, p: Person, ctx: Ctx, *, sources=None, exclude_sourc
         found[f"{r['source']}:{r['source_item_id']}"].add("fresh")
     for g in p.goals:
         add(_query(qd, "content_items", (g["criteria"] or {}).get("vec"), flt, 40), f"goal:{g['id']}")
+    if p.games is not None:
+        for a in p.games.anchors:  # "Because you played X": neighbours of each game played a lot lately
+            add(_query(qd, "content_items", a.vector, flt, 40), f"because:{a.key}")
+        if not sources or any(s in G.LIBRARY_SOURCES for s in sources):
+            # the whole library is a candidate (a big library can't rely on the vector queries above)
+            for key, e in p.games.library.items():
+                if e.owned and (not sources or key.split(":", 1)[0] in sources):
+                    found[key].add("library")
 
     drop = set(p.owned) | (exclude or set())
     out = {k: v for k, v in found.items() if k not in drop}
+    if p.games is not None:
+        out = {k: v for k, v in out.items() if G.keep(k, p.games, installed=installed)}
     if exclude_sources:
         out = {k: v for k, v in out.items() if k.split(":", 1)[0] not in exclude_sources}
     if sources:
@@ -406,6 +426,14 @@ async def featurize(conn, qd, p: Person, ctx: Ctx, found: dict[str, set[str]], t
         it.artist = (payload.get("title", "").split(" - ")[0] if p.item_type == "track" else "")
         if best_facet is not None:
             it.facet, it.facet_key = best_facet.label, f"{best_facet.space}:{best_facet.idx}"
+        if p.games is not None:
+            hit = G.because(tv, p.games.anchors, exclude=k)
+            if hit is not None:
+                a, sim = hit
+                s_, sid_ = a.key.split(":", 1)
+                it.because = {"source": s_, "source_item_id": sid_, "title": a.title, "similarity": round(sim, 4)}
+                it.features["anchor_sim"] = sim
+            it.installed = p.games.installed(k)
         items.append(it)
     return items
 
@@ -499,11 +527,14 @@ def describe(c: Item, facts: list[dict] | None, ctx: Ctx | None, pref_summary: l
         why.append((f["facet_fit"], f"Fits your {c.facet} side"))
     if f.get("similarity", 0) >= 0.4:
         why.append((f["similarity"], "Close to what you enjoy" if f["similarity"] < 0.55 else "Very close to what you enjoy"))
+    if c.because:
+        why.append((1.6 + c.because["similarity"], f"Because you played {c.because['title']}"))
     if c.reasons.get("stated_preference", 0) > 0:
         subjects = [x["subject"] for x in facts or [] if x.get("subject") and x["kind"] == "likes" and _mentions(x["subject"], c)]
         why.append((2.0, f"You said you like {subjects[0]}" if subjects else "Matches something you told Muse"))
     if f.get("cooccur", 0) >= 0.3:
-        why.append((0.5 + f["cooccur"], "Often played after songs you just played" if c.item_type == "track" else "Often watched after what you watched"))
+        why.append((0.5 + f["cooccur"], {"track": "Often played after songs you just played", "game": "Often played after games you played"}
+                    .get(c.item_type, "Often watched after what you watched")))
     if f.get("behavior_sim", 0) >= 0.5:
         why.append((f["behavior_sim"], "Played by people with your habits here"))
     if f.get("preference", 0) >= 0.4 and pref_summary:
@@ -511,11 +542,13 @@ def describe(c: Item, facts: list[dict] | None, ctx: Ctx | None, pref_summary: l
     if ctx and ctx.mood and f.get("mood_fit", 0) >= 0.55:
         why.append((1.5, f"For your {ctx.mood} mood" if len(ctx.mood) < 25 else "Fits your mood"))
     if f.get("context_fit", 0) >= 0.5 and ctx and ctx.buckets:
-        why.append((0.55, f"Fits your {ctx.buckets[0]} listening" if c.item_type == "track" else f"Fits your {ctx.buckets[0]} viewing"))
+        why.append((0.55, f"Fits your {ctx.buckets[0]} " + {"track": "listening", "game": "gaming"}.get(c.item_type, "viewing")))
     if c.goal:
         why.append((1.4, f"For your goal: {c.goal}"))
     if "fresh" in c.generators:
         why.append((0.45, "New in your library"))
+    if c.item_type == G.GAME and c.installed is False:
+        why.append((0.3, "In your library, not installed yet"))
     if c.source == "catalog":
         rel = c.payload.get("related_to")
         why.append((0.5, f"Not in your library yet; related to {rel}" if rel else "Not in your library yet"))

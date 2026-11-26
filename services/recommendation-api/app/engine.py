@@ -44,6 +44,7 @@ TARGET_TYPES = {
     "track": ["track"],
     "audiobook": ["audiobook"],
     "ebook": ["ebook"],
+    "game": ["game"],
 }
 
 RECENT_EVENTS_SQL = """

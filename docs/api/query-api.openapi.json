@@ -192,7 +192,7 @@
      "music"
     ],
     "summary": "Wanted Lidarr",
-    "description": "Import-list format for Lidarr-style tools: one entry per artist/album. Lidarr can only\nsend a URL, hence the token in the query string \u2014 use a read-only token for this.",
+    "description": "Import-list format for Lidarr-style tools: one entry per artist/album. Lidarr can only\nsend a URL, hence the token in the query string — use a read-only token for this.",
     "operationId": "wanted_lidarr_v1_wanted_lidarr_get",
     "parameters": [
      {
@@ -3906,7 +3906,7 @@
      "mine"
     ],
     "summary": "Set Retention",
-    "description": "{\"searxng\": 90, \"youtube\": 365, \"mono\": null} \u2014 null removes a policy (keep forever).",
+    "description": "{\"searxng\": 90, \"youtube\": 365, \"mono\": null} — null removes a policy (keep forever).",
     "operationId": "set_retention_v1_retention_put",
     "parameters": [
      {
@@ -6054,6 +6054,36 @@
       }
      },
      {
+      "name": "max_age",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "integer",
+         "maximum": 21,
+         "minimum": 0
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "kids profiles: only titles rated for this age or younger",
+       "title": "Max Age"
+      },
+      "description": "kids profiles: only titles rated for this age or younger"
+     },
+     {
+      "name": "allow_unrated",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "default": false,
+       "title": "Allow Unrated"
+      }
+     },
+     {
       "name": "authorization",
       "in": "header",
       "required": false,
@@ -6304,6 +6334,34 @@
        "minimum": 1,
        "default": 10,
        "title": "Limit"
+      }
+     },
+     {
+      "name": "max_age",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "integer",
+         "maximum": 21,
+         "minimum": 0
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Max Age"
+      }
+     },
+     {
+      "name": "allow_unrated",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "default": false,
+       "title": "Allow Unrated"
       }
      },
      {
@@ -6786,6 +6844,75 @@
        ],
        "title": "Tz"
       }
+     },
+     {
+      "name": "installed",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "boolean"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "games: true = only installed, false = owned but not installed (Umbra library)",
+       "title": "Installed"
+      },
+      "description": "games: true = only installed, false = owned but not installed (Umbra library)"
+     },
+     {
+      "name": "max_age",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "integer",
+         "maximum": 21,
+         "minimum": 0
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "kids profiles: only titles rated for this age or younger (PEGI for games)",
+       "title": "Max Age"
+      },
+      "description": "kids profiles: only titles rated for this age or younger (PEGI for games)"
+     },
+     {
+      "name": "allow_unrated",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "description": "with max_age: also titles without a known rating",
+       "default": false,
+       "title": "Allow Unrated"
+      },
+      "description": "with max_age: also titles without a known rating"
+     },
+     {
+      "name": "surface",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string",
+         "maxLength": 40
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "where the list is shown (separate rotation per surface), e.g. umbra-home",
+       "title": "Surface"
+      },
+      "description": "where the list is shown (separate rotation per surface), e.g. umbra-home"
      },
      {
       "name": "authorization",
@@ -8563,7 +8690,7 @@
   "/v1/capabilities": {
    "get": {
     "summary": "Capabilities",
-    "description": "Which sources/domains have data \u2014 lets an assistant see gaps worth suggesting.",
+    "description": "Which sources/domains have data — lets an assistant see gaps worth suggesting.",
     "operationId": "capabilities_v1_capabilities_get",
     "parameters": [
      {
@@ -8773,7 +8900,7 @@
      "domain": {
       "type": "string",
       "title": "Domain",
-      "description": "one of ['movie', 'series', 'series_episode', 'youtube_video', 'track', 'audiobook', 'ebook', 'general']",
+      "description": "one of ['movie', 'series', 'series_episode', 'youtube_video', 'track', 'audiobook', 'ebook', 'game', 'general']",
       "default": "general"
      },
      "subject": {

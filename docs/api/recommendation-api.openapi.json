@@ -2,344 +2,9 @@
  "openapi": "3.1.0",
  "info": {
   "title": "Muse Recommendation API",
-  "version": "0.2.0"
+  "version": "0.3.0"
  },
  "paths": {
-  "/healthz": {
-   "get": {
-    "summary": "Healthz",
-    "operationId": "healthz_healthz_get",
-    "parameters": [
-     {
-      "name": "x-muse-read-key",
-      "in": "header",
-      "required": false,
-      "schema": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "title": "X-Muse-Read-Key"
-      }
-     }
-    ],
-    "responses": {
-     "200": {
-      "description": "Successful Response",
-      "content": {
-       "application/json": {
-        "schema": {
-         "type": "object",
-         "additionalProperties": {
-          "type": "string"
-         },
-         "title": "Response Healthz Healthz Get"
-        }
-       }
-      }
-     },
-     "422": {
-      "description": "Validation Error",
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/HTTPValidationError"
-        }
-       }
-      }
-     }
-    }
-   }
-  },
-  "/recommendations/{user_id}": {
-   "get": {
-    "summary": "Recommendations",
-    "operationId": "recommendations_recommendations__user_id__get",
-    "parameters": [
-     {
-      "name": "user_id",
-      "in": "path",
-      "required": true,
-      "schema": {
-       "type": "string",
-       "title": "User Id"
-      }
-     },
-     {
-      "name": "item_type",
-      "in": "query",
-      "required": true,
-      "schema": {
-       "type": "string",
-       "description": "one of ['movie', 'series', 'series_episode', 'youtube_video', 'track', 'audiobook', 'ebook']",
-       "title": "Item Type"
-      },
-      "description": "one of ['movie', 'series', 'series_episode', 'youtube_video', 'track', 'audiobook', 'ebook']"
-     },
-     {
-      "name": "limit",
-      "in": "query",
-      "required": false,
-      "schema": {
-       "type": "integer",
-       "maximum": 100,
-       "minimum": 1,
-       "default": 20,
-       "title": "Limit"
-      }
-     },
-     {
-      "name": "explore_ratio",
-      "in": "query",
-      "required": false,
-      "schema": {
-       "anyOf": [
-        {
-         "type": "number",
-         "maximum": 1.0,
-         "minimum": 0.0
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "description": "overrides the explore-slot ratio (default: mood, then the person's overlay, else 0.125)",
-       "title": "Explore Ratio"
-      },
-      "description": "overrides the explore-slot ratio (default: mood, then the person's overlay, else 0.125)"
-     },
-     {
-      "name": "source",
-      "in": "query",
-      "required": false,
-      "schema": {
-       "anyOf": [
-        {
-         "type": "array",
-         "items": {
-          "type": "string"
-         }
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "description": "only items from these sources, e.g. source=mono (playable) or source=catalog (discovery)",
-       "title": "Source"
-      },
-      "description": "only items from these sources, e.g. source=mono (playable) or source=catalog (discovery)"
-     },
-     {
-      "name": "taste_from",
-      "in": "query",
-      "required": false,
-      "schema": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "description": "rank with another domain's taste, one of ['movie', 'series', 'series_episode', 'youtube_video', 'track', 'audiobook', 'ebook', '_combined']",
-       "title": "Taste From"
-      },
-      "description": "rank with another domain's taste, one of ['movie', 'series', 'series_episode', 'youtube_video', 'track', 'audiobook', 'ebook', '_combined']"
-     },
-     {
-      "name": "blend",
-      "in": "query",
-      "required": false,
-      "schema": {
-       "anyOf": [
-        {
-         "type": "number",
-         "maximum": 1.0,
-         "minimum": 0.0
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "description": "share of cross-domain taste mixed in (default: overlay taste_blend)",
-       "title": "Blend"
-      },
-      "description": "share of cross-domain taste mixed in (default: overlay taste_blend)"
-     },
-     {
-      "name": "mood",
-      "in": "query",
-      "required": false,
-      "schema": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "description": "a preset (focus, chill, workout, party, sleep, sad, happy, ...) or free text",
-       "title": "Mood"
-      },
-      "description": "a preset (focus, chill, workout, party, sleep, sad, happy, ...) or free text"
-     },
-     {
-      "name": "tz",
-      "in": "query",
-      "required": false,
-      "schema": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "description": "IANA time zone of the person, for time-of-day context",
-       "title": "Tz"
-      },
-      "description": "IANA time zone of the person, for time-of-day context"
-     },
-     {
-      "name": "device",
-      "in": "query",
-      "required": false,
-      "schema": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "description": "device name, e.g. 'Living room TV' (context)",
-       "title": "Device"
-      },
-      "description": "device name, e.g. 'Living room TV' (context)"
-     },
-     {
-      "name": "device_class",
-      "in": "query",
-      "required": false,
-      "schema": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "description": "phone | desktop | tv | car | speaker | tablet",
-       "title": "Device Class"
-      },
-      "description": "phone | desktop | tv | car | speaker | tablet"
-     },
-     {
-      "name": "room",
-      "in": "query",
-      "required": false,
-      "schema": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "description": "room for room-level context (Home Assistant)",
-       "title": "Room"
-      },
-      "description": "room for room-level context (Home Assistant)"
-     },
-     {
-      "name": "use_context",
-      "in": "query",
-      "required": false,
-      "schema": {
-       "type": "boolean",
-       "description": "apply stored context signals (mood, activity, weather, calendar)",
-       "default": true,
-       "title": "Use Context"
-      },
-      "description": "apply stored context signals (mood, activity, weather, calendar)"
-     },
-     {
-      "name": "surface",
-      "in": "query",
-      "required": false,
-      "schema": {
-       "type": "string",
-       "description": "where this list is shown, for impression logging",
-       "default": "recommendations",
-       "title": "Surface"
-      },
-      "description": "where this list is shown, for impression logging"
-     },
-     {
-      "name": "log",
-      "in": "query",
-      "required": false,
-      "schema": {
-       "type": "boolean",
-       "description": "log impressions (what was shown), which is how Muse learns from lists",
-       "default": true,
-       "title": "Log"
-      },
-      "description": "log impressions (what was shown), which is how Muse learns from lists"
-     },
-     {
-      "name": "x-muse-read-key",
-      "in": "header",
-      "required": false,
-      "schema": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "title": "X-Muse-Read-Key"
-      }
-     }
-    ],
-    "responses": {
-     "200": {
-      "description": "Successful Response",
-      "content": {
-       "application/json": {
-        "schema": {
-         "type": "object",
-         "additionalProperties": true,
-         "title": "Response Recommendations Recommendations  User Id  Get"
-        }
-       }
-      }
-     },
-     "422": {
-      "description": "Validation Error",
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/HTTPValidationError"
-        }
-       }
-      }
-     }
-    }
-   }
-  },
   "/next/{user_id}": {
    "get": {
     "summary": "Next Item",
@@ -1269,6 +934,1453 @@
     }
    }
   },
+  "/healthz": {
+   "get": {
+    "summary": "Healthz",
+    "operationId": "healthz_healthz_get",
+    "parameters": [
+     {
+      "name": "x-muse-read-key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Muse-Read-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "string"
+         },
+         "title": "Response Healthz Healthz Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/recommendations/{user_id}": {
+   "get": {
+    "summary": "Recommendations",
+    "description": "Ranked, explained recommendations. Films and series come from the taste engine\n(canonical titles, calibrated lists); music, YouTube and books, and any request that names a\nsource, room, device or another domain's taste, from the multi-space engine. Both answer\nwith `why` (readable reasons) and `explanation` (weighted terms).",
+    "operationId": "recommendations_recommendations__user_id__get",
+    "parameters": [
+     {
+      "name": "user_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "User Id"
+      }
+     },
+     {
+      "name": "item_type",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "description": "one of ['movie', 'series', 'series_episode', 'youtube_video', 'track', 'audiobook', 'ebook', 'game']",
+       "title": "Item Type"
+      },
+      "description": "one of ['movie', 'series', 'series_episode', 'youtube_video', 'track', 'audiobook', 'ebook', 'game']"
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 100,
+       "minimum": 1,
+       "default": 20,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "explore_ratio",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "number",
+         "maximum": 1.0,
+         "minimum": 0.0
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "share of explore slots; default from the user overlay (12.5%)",
+       "title": "Explore Ratio"
+      },
+      "description": "share of explore slots; default from the user overlay (12.5%)"
+     },
+     {
+      "name": "mood",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string",
+         "maxLength": 200
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "a preset (focus, chill, workout, ...) or free text, e.g. 'cosy and funny'",
+       "title": "Mood"
+      },
+      "description": "a preset (focus, chill, workout, ...) or free text, e.g. 'cosy and funny'"
+     },
+     {
+      "name": "surface",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "maxLength": 40,
+       "description": "where the list is shown; separate rotation and impression stats per surface",
+       "default": "home",
+       "title": "Surface"
+      },
+      "description": "where the list is shown; separate rotation and impression stats per surface"
+     },
+     {
+      "name": "include_unavailable",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "description": "also titles not in the library (discovery / curator)",
+       "default": false,
+       "title": "Include Unavailable"
+      },
+      "description": "also titles not in the library (discovery / curator)"
+     },
+     {
+      "name": "log",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "description": "log impressions (turn off for previews)",
+       "default": true,
+       "title": "Log"
+      },
+      "description": "log impressions (turn off for previews)"
+     },
+     {
+      "name": "at",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string",
+         "format": "date-time"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "ISO time to use as 'now' for rhythms (default: now)",
+       "title": "At"
+      },
+      "description": "ISO time to use as 'now' for rhythms (default: now)"
+     },
+     {
+      "name": "source",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "only items from these sources, e.g. source=mono (playable) or source=catalog (discovery)",
+       "title": "Source"
+      },
+      "description": "only items from these sources, e.g. source=mono (playable) or source=catalog (discovery)"
+     },
+     {
+      "name": "taste_from",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "rank with another domain's taste",
+       "title": "Taste From"
+      },
+      "description": "rank with another domain's taste"
+     },
+     {
+      "name": "blend",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "number",
+         "maximum": 1.0,
+         "minimum": 0.0
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "share of cross-domain taste mixed in",
+       "title": "Blend"
+      },
+      "description": "share of cross-domain taste mixed in"
+     },
+     {
+      "name": "tz",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "IANA time zone of the person, for time-of-day context",
+       "title": "Tz"
+      },
+      "description": "IANA time zone of the person, for time-of-day context"
+     },
+     {
+      "name": "device",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "device name, e.g. 'Living room TV' (context)",
+       "title": "Device"
+      },
+      "description": "device name, e.g. 'Living room TV' (context)"
+     },
+     {
+      "name": "device_class",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "phone | desktop | tv | car | speaker | tablet",
+       "title": "Device Class"
+      },
+      "description": "phone | desktop | tv | car | speaker | tablet"
+     },
+     {
+      "name": "room",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "room for room-level context (Home Assistant)",
+       "title": "Room"
+      },
+      "description": "room for room-level context (Home Assistant)"
+     },
+     {
+      "name": "use_context",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "description": "apply stored context signals (mood, activity, weather, calendar)",
+       "default": true,
+       "title": "Use Context"
+      },
+      "description": "apply stored context signals (mood, activity, weather, calendar)"
+     },
+     {
+      "name": "engine",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "taste | multispace (default: chosen by item type and parameters)",
+       "title": "Engine"
+      },
+      "description": "taste | multispace (default: chosen by item type and parameters)"
+     },
+     {
+      "name": "max_age",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "integer",
+         "maximum": 21,
+         "minimum": 0
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "kids profiles: only titles rated for this age or younger",
+       "title": "Max Age"
+      },
+      "description": "kids profiles: only titles rated for this age or younger"
+     },
+     {
+      "name": "allow_unrated",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "description": "with max_age: also titles without a known rating",
+       "default": false,
+       "title": "Allow Unrated"
+      },
+      "description": "with max_age: also titles without a known rating"
+     },
+     {
+      "name": "installed",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "boolean"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "games: true = only installed, false = owned but not installed (Umbra library)",
+       "title": "Installed"
+      },
+      "description": "games: true = only installed, false = owned but not installed (Umbra library)"
+     },
+     {
+      "name": "x-muse-read-key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Muse-Read-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Recommendations Recommendations  User Id  Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/rows/{user_id}": {
+   "get": {
+    "summary": "Home Rows",
+    "description": "A home screen: themed rows whose titles are their explanations (Top picks, Because you\nwatched X, More <interest>, For your weekend evenings, Watch again, From your watchlist,\nNew in your library, Something different). A title appears once per page.",
+    "operationId": "home_rows_rows__user_id__get",
+    "parameters": [
+     {
+      "name": "user_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "User Id"
+      }
+     },
+     {
+      "name": "item_type",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "description": "one of ['movie', 'series', 'series_episode', 'youtube_video', 'track', 'audiobook', 'ebook', 'game']",
+       "title": "Item Type"
+      },
+      "description": "one of ['movie', 'series', 'series_episode', 'youtube_video', 'track', 'audiobook', 'ebook', 'game']"
+     },
+     {
+      "name": "per_row",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 40,
+       "minimum": 4,
+       "default": 12,
+       "title": "Per Row"
+      }
+     },
+     {
+      "name": "max_rows",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 15,
+       "minimum": 1,
+       "default": 8,
+       "title": "Max Rows"
+      }
+     },
+     {
+      "name": "at",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string",
+         "format": "date-time"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "ISO time to use as 'now' for rhythms",
+       "title": "At"
+      },
+      "description": "ISO time to use as 'now' for rhythms"
+     },
+     {
+      "name": "log",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "default": true,
+       "title": "Log"
+      }
+     },
+     {
+      "name": "max_age",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "integer",
+         "maximum": 21,
+         "minimum": 0
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "kids profiles: only titles rated for this age or younger",
+       "title": "Max Age"
+      },
+      "description": "kids profiles: only titles rated for this age or younger"
+     },
+     {
+      "name": "allow_unrated",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "default": false,
+       "title": "Allow Unrated"
+      }
+     },
+     {
+      "name": "x-muse-read-key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Muse-Read-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Home Rows Rows  User Id  Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/wrapped/{user_id}": {
+   "get": {
+    "summary": "Wrapped",
+    "description": "A person's year in films and series (Vesper Wrapped): minutes, films, binge days, top\ntitles, genres, when they watch. kids=true leaves out the time statistics.",
+    "operationId": "wrapped_wrapped__user_id__get",
+    "parameters": [
+     {
+      "name": "user_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "User Id"
+      }
+     },
+     {
+      "name": "year",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "integer",
+         "maximum": 2100,
+         "minimum": 2000
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Year"
+      }
+     },
+     {
+      "name": "tz",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Tz"
+      }
+     },
+     {
+      "name": "kids",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "default": false,
+       "title": "Kids"
+      }
+     },
+     {
+      "name": "x-muse-read-key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Muse-Read-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Wrapped Wrapped  User Id  Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/why/{user_id}/{source}/{source_item_id}": {
+   "get": {
+    "summary": "Why",
+    "description": "Why this title for this person, from the taste engine (the same reasons a list would\ngive): for a title screen, whether or not it is in a list right now.",
+    "operationId": "why_why__user_id___source___source_item_id__get",
+    "parameters": [
+     {
+      "name": "user_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "User Id"
+      }
+     },
+     {
+      "name": "source",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Source"
+      }
+     },
+     {
+      "name": "source_item_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Source Item Id"
+      }
+     },
+     {
+      "name": "item_type",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "movie",
+       "title": "Item Type"
+      }
+     },
+     {
+      "name": "x-muse-read-key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Muse-Read-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Why Why  User Id   Source   Source Item Id  Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/prefetch/{user_id}": {
+   "get": {
+    "summary": "Prefetch",
+    "description": "What this person will likely start in the next hours (in-progress titles, the series they\nfollow, a few top picks), each with a likelihood: Vesper promotes these to fast storage and\nto smart downloads on phones.",
+    "operationId": "prefetch_prefetch__user_id__get",
+    "parameters": [
+     {
+      "name": "user_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "User Id"
+      }
+     },
+     {
+      "name": "horizon_hours",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 168,
+       "minimum": 1,
+       "default": 24,
+       "title": "Horizon Hours"
+      }
+     },
+     {
+      "name": "tz",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "IANA time zone of the household, e.g. Europe/Amsterdam",
+       "title": "Tz"
+      },
+      "description": "IANA time zone of the household, e.g. Europe/Amsterdam"
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 50,
+       "minimum": 1,
+       "default": 10,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "max_age",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "integer",
+         "maximum": 21,
+         "minimum": 0
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Max Age"
+      }
+     },
+     {
+      "name": "x-muse-read-key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Muse-Read-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Prefetch Prefetch  User Id  Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/profile/{user_id}": {
+   "get": {
+    "summary": "Profile",
+    "operationId": "profile_profile__user_id__get",
+    "parameters": [
+     {
+      "name": "user_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "User Id"
+      }
+     },
+     {
+      "name": "domain",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "description": "video | youtube | music | books",
+       "default": "video",
+       "title": "Domain"
+      },
+      "description": "video | youtube | music | books"
+     },
+     {
+      "name": "x-muse-read-key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Muse-Read-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Profile Profile  User Id  Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/evolution/{user_id}": {
+   "get": {
+    "summary": "Evolution",
+    "description": "How your taste is changing (muse_taste.evolution): per interest its lifecycle state,\ntrend, satiation, rediscovery pull and rhythms; a monthly timeline with breadth and drift;\nmilestones; how far Muse currently stretches; and (with an LLM) a short narrative.",
+    "operationId": "evolution_evolution__user_id__get",
+    "parameters": [
+     {
+      "name": "user_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "User Id"
+      }
+     },
+     {
+      "name": "domain",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "description": "video | youtube | music | books",
+       "default": "video",
+       "title": "Domain"
+      },
+      "description": "video | youtube | music | books"
+     },
+     {
+      "name": "x-muse-read-key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Muse-Read-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Evolution Evolution  User Id  Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/questions/{user_id}/queue": {
+   "get": {
+    "summary": "Question Queue",
+    "description": "Questions the worker queued in the background, most valuable first. Each entry includes\nthe exact body to POST to the ingestion API's /answers. Optional: nothing waits for it.",
+    "operationId": "question_queue_questions__user_id__queue_get",
+    "parameters": [
+     {
+      "name": "user_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "User Id"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 50,
+       "minimum": 1,
+       "default": 5,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "domain",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "video | youtube | music | books",
+       "title": "Domain"
+      },
+      "description": "video | youtube | music | books"
+     },
+     {
+      "name": "kind",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "onboarding | abandon | interest | this_or_that (repeatable)",
+       "title": "Kind"
+      },
+      "description": "onboarding | abandon | interest | this_or_that (repeatable)"
+     },
+     {
+      "name": "mark_served",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "description": "mark returned pending questions as served",
+       "default": true,
+       "title": "Mark Served"
+      },
+      "description": "mark returned pending questions as served"
+     },
+     {
+      "name": "include_served",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "description": "also return questions served earlier and not answered yet",
+       "default": true,
+       "title": "Include Served"
+      },
+      "description": "also return questions served earlier and not answered yet"
+     },
+     {
+      "name": "x-muse-read-key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Muse-Read-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Question Queue Questions  User Id  Queue Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/questions/{user_id}/next": {
+   "get": {
+    "summary": "Question Next",
+    "operationId": "question_next_questions__user_id__next_get",
+    "parameters": [
+     {
+      "name": "user_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "User Id"
+      }
+     },
+     {
+      "name": "item_type",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "movie",
+       "title": "Item Type"
+      }
+     },
+     {
+      "name": "x-muse-read-key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Muse-Read-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Question Next Questions  User Id  Next Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/questions/{user_id}/onboarding": {
+   "get": {
+    "summary": "Question Onboarding",
+    "operationId": "question_onboarding_questions__user_id__onboarding_get",
+    "parameters": [
+     {
+      "name": "user_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "User Id"
+      }
+     },
+     {
+      "name": "item_type",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "movie",
+       "title": "Item Type"
+      }
+     },
+     {
+      "name": "n",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 60,
+       "minimum": 4,
+       "default": 24,
+       "title": "N"
+      }
+     },
+     {
+      "name": "x-muse-read-key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Muse-Read-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Question Onboarding Questions  User Id  Onboarding Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/questions/{user_id}/this-or-that": {
+   "get": {
+    "summary": "Question Pair",
+    "operationId": "question_pair_questions__user_id__this_or_that_get",
+    "parameters": [
+     {
+      "name": "user_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "User Id"
+      }
+     },
+     {
+      "name": "item_type",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "movie",
+       "title": "Item Type"
+      }
+     },
+     {
+      "name": "x-muse-read-key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Muse-Read-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Question Pair Questions  User Id  This Or That Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/questions/{user_id}/abandoned": {
+   "get": {
+    "summary": "Question Abandoned",
+    "operationId": "question_abandoned_questions__user_id__abandoned_get",
+    "parameters": [
+     {
+      "name": "user_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "User Id"
+      }
+     },
+     {
+      "name": "item_type",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "movie",
+       "title": "Item Type"
+      }
+     },
+     {
+      "name": "x-muse-read-key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Muse-Read-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Question Abandoned Questions  User Id  Abandoned Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/soon-gone": {
    "get": {
     "summary": "Soon Gone List",
@@ -1321,7 +2433,7 @@
   "/soon-gone/{source_item_id}/whitelist": {
    "post": {
     "summary": "Soon Gone Whitelist",
-    "description": "Called by the Jellyfin plugin's playback-start hook \u2014 opening a \"Soon Gone\" item\nsaves it permanently (see docs/architecture.md). Idempotent: whitelisting an item\nthat isn't pending (already saved, expired, or never marked) is a no-op.",
+    "description": "Called by the Jellyfin plugin's playback-start hook — opening a \"Soon Gone\" item\nsaves it permanently (see docs/architecture.md). Idempotent.",
     "operationId": "soon_gone_whitelist_soon_gone__source_item_id__whitelist_post",
     "parameters": [
      {

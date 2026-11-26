@@ -212,7 +212,7 @@ async def digest(conn, http: httpx.AsyncClient, now: datetime | None = None, for
         if fresh is None:
             continue
         picks = {}
-        for t in [x for x in p["types"] if x in ("track", "movie", "series", "youtube_video", "audiobook", "ebook")][:4]:
+        for t in [x for x in p["types"] if x in ("track", "movie", "series", "youtube_video", "audiobook", "ebook", "game")][:4]:
             picks[t] = [{"title": r.get("title"), "source": r["source"], "source_item_id": r["source_item_id"], "why": (r.get("why") or [None])[0]}
                         for r in await _rec(http, str(p["person"]), t)]
         releases = [dict(artist=r["artist_name"], title=r["title"], date=str(r["release_date"]) if r["release_date"] else None) for r in await conn.fetch(

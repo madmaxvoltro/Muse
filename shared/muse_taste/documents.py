@@ -19,6 +19,9 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
+from muse_schema.games import game_modes as _game_modes
+from muse_schema.games import pegi_rating
+
 from .canon import norm_text
 
 TYPE_LABEL = {
@@ -29,6 +32,7 @@ TYPE_LABEL = {
     "track": "Song",
     "audiobook": "Audiobook",
     "ebook": "Book",
+    "game": "Video game",
 }
 
 MAX_KEYWORDS = 25
@@ -60,24 +64,32 @@ def merged_fields(item_type: str, metadata: dict, enrichment: dict | None = None
     writers = _list(en.get("writers")) or [p.get("name") for p in people if isinstance(p, dict) and p.get("type") == "Writer" and p.get("name")]
     cast = _list(en.get("cast")) or [p.get("name") for p in people if isinstance(p, dict) and p.get("type") == "Actor" and p.get("name")]
     year = md.get("year") or en.get("year")
+    # Games (Umbra): themes and keywords come with the event (IGDB-style), modes and PEGI too.
+    is_game = item_type == "game"
+    themes = list(dict.fromkeys(_list(md.get("themes")) + _list((llm or {}).get("themes")))) if is_game else (llm or {}).get("themes")
+    keywords = _list(en.get("keywords"))[:MAX_KEYWORDS] + _list(md.get("tags"))[:10]
+    if is_game:
+        keywords = list(dict.fromkeys(keywords + _list(md.get("keywords"))[:MAX_KEYWORDS]))
+    pegi = pegi_rating(md.get("pegi")) if is_game else None
     return {
         "title": md.get("title") or en.get("title") or "",
         "original_title": en.get("original_title") if en.get("original_title") != (md.get("title") or en.get("title")) else None,
         "type": item_type,
         "year": int(year) if isinstance(year, (int, float)) or (isinstance(year, str) and year.isdigit()) else None,
         "genres": list(dict.fromkeys(_list(md.get("genres")) + _list(en.get("genres")))),
-        "keywords": _list(en.get("keywords"))[:MAX_KEYWORDS] + _list(md.get("tags"))[:10],
+        "keywords": keywords,
         "directors": directors[:3],
         "writers": writers[:3],
         "cast": cast[:MAX_CAST],
-        "studios": (_list(en.get("companies")) or _list(md.get("studios")))[:3],
+        "studios": (_list(en.get("companies")) or _list(md.get("studios")) or _list(md.get("developers")))[:3],
         "networks": _list(en.get("networks"))[:2],
         "language": en.get("original_language") or md.get("language"),
         "countries": _list(en.get("countries"))[:3],
         "collection": en.get("collection"),  # {"id":..., "name":...}
         "tagline": en.get("tagline") or (md.get("taglines") or [None])[0],
-        "overview": en.get("overview") if len(en.get("overview") or "") > len(md.get("description") or "") else (md.get("description") or ""),
-        "certification": md.get("official_rating") or en.get("certification"),
+        "overview": en.get("overview") if len(en.get("overview") or "") > len(md.get("description") or md.get("summary") or "")
+        else (md.get("description") or md.get("summary") or ""),
+        "certification": md.get("official_rating") or (pegi if is_game else None) or en.get("certification"),
         "runtime_min": en.get("runtime") or md.get("runtime_min"),
         "artist": md.get("artist") or md.get("album_artist"),
         "album": md.get("album"),
@@ -86,7 +98,8 @@ def merged_fields(item_type: str, metadata: dict, enrichment: dict | None = None
         "narrator": md.get("narrator"),
         "query": md.get("query"),
         "tone": (llm or {}).get("tone"),
-        "themes": (llm or {}).get("themes"),
+        "themes": themes,
+        "game_modes": _game_modes(md.get("game_modes")) if is_game else [],
         "audience": (llm or {}).get("audience"),
     }
 
@@ -114,6 +127,8 @@ def build_document(f: dict) -> str:
         parts.append("Tone: " + (", ".join(f["tone"]) if isinstance(f["tone"], list) else str(f["tone"])) + ".")
     if f.get("themes"):
         parts.append("Themes: " + (", ".join(f["themes"]) if isinstance(f["themes"], list) else str(f["themes"])) + ".")
+    if f.get("game_modes"):
+        parts.append("Game modes: " + ", ".join(f["game_modes"]) + ".")
     if f.get("keywords"):
         parts.append("Keywords: " + ", ".join(f["keywords"]) + ".")
     if f.get("tagline"):
@@ -154,6 +169,7 @@ def build_tags(f: dict) -> list[str]:
     add("ch", [f["channel"]] if f.get("channel") else None)
     add("t", f.get("tone") if isinstance(f.get("tone"), list) else None)
     add("th", f.get("themes") if isinstance(f.get("themes"), list) else None)
+    add("m", f.get("game_modes"))
     if f.get("language"):
         tags.append(f"lang:{str(f['language']).lower()}")
     if f.get("year"):
@@ -184,6 +200,7 @@ TAG_NAMESPACE_WEIGHT = {
     "s": 0.6,
     "n": 0.5,
     "g": 0.5,
+    "m": 0.7,  # game mode: co-op people want co-op, but every game has some mode
     "lang": 0.6,
     "decade": 0.3,
 }

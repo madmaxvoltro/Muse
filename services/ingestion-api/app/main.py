@@ -21,7 +21,7 @@ from typing import Literal
 import asyncpg
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from muse_schema import DEFAULT_ACTION_WEIGHTS, IMPORT_SOURCES, RATED_WEIGHTS, Event, Source
+from muse_schema import IMPORT_SOURCES, RATED_WEIGHTS, Event, Source, default_weight
 from pydantic import BaseModel, Field
 
 from muse_schema.crypto import P_ANSWER, P_QUESTION, get_vault
@@ -93,7 +93,8 @@ def _effective_source(event: Event, key_source: str) -> None:
 
 def _stored_args(e: Event, vault) -> tuple[list, str | None]:
     """An event as it is stored (muse_schema.storage): blind item id, sealed metadata."""
-    weight = e.action_weight if e.action_weight is not None else DEFAULT_ACTION_WEIGHTS[e.action]
+    # default_weight: the action's default, or for a game session one that grows with minutes played
+    weight = e.action_weight if e.action_weight is not None else default_weight(e)
     args, dedupe = event_row(
         vault, user_id=e.user_id, source=e.source.value, source_item_id=e.source_item_id, item_type=e.item_type.value,
         action=e.action.value, action_weight=weight, timestamp=e.timestamp, duration_ms=e.duration_ms,
@@ -229,7 +230,7 @@ class Dismiss(BaseModel):
     question_id: str
 
 
-DOMAIN_ITEM_TYPE = {"video": "movie", "youtube": "youtube_video", "music": "track", "books": "audiobook"}
+DOMAIN_ITEM_TYPE = {"video": "movie", "youtube": "youtube_video", "music": "track", "books": "audiobook", "games": "game"}
 
 
 def _answer_event(user_id: str, item_type: str, canon: str, action: str, qid: str | None, extra: dict | None = None, weight: float | None = None) -> Event:

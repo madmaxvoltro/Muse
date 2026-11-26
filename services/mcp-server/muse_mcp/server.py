@@ -216,7 +216,7 @@ async def capabilities(ctx: Context) -> dict:
 @mcp.tool(annotations=READ)
 async def get_taste_profile(ctx: Context, user: str = "me", domain: str | None = None, days: int = 365) -> dict:
     """A person's taste summary: per domain (track, movie, series, youtube_video, audiobook,
-    ebook) the genres they love/dislike, top artists, favourites, least favourites; plus what
+    ebook, game) the genres they love/dislike, top artists, favourites, least favourites; plus what
     they told Muse (facts), their settings, linked accounts, recent activity and how many
     questions Muse has for them. `domain` narrows it, `days` sets the window."""
     return await _api(ctx, "GET", f"/v1/users/{_u(user)}/profile", {"domain": domain, "days": days})
@@ -229,7 +229,7 @@ async def search(ctx: Context, query: str, item_type: str | None = None, source:
     songs", "slow-burn sci-fi") and by keyword (titles, artists). Results are ranked by the
     person's taste when `personalize`, and `you` shows what they already did with an item
     (played, skipped, rated...). item_type: track, movie, series, series_episode,
-    youtube_video, audiobook, ebook. source: mono, jellyfin, ..."""
+    youtube_video, audiobook, ebook, game. source: mono, jellyfin, umbra, ..."""
     return await _api(ctx, "GET", "/v1/search", {
         "q": query, "item_type": item_type, "source": source, "limit": limit, "user": user, "personalize": personalize,
     })
@@ -319,8 +319,8 @@ async def remember(ctx: Context, statement: str, kind: str = "likes", domain: st
     """Tell Muse something you learned about the person's taste, so it shapes their
     recommendations. statement: short and specific ("Loves slow, sad Dutch ballads").
     kind: likes | dislikes | avoid (never suggest; needs subject) | context (when/how they
-    watch or listen) | fact. domain: track, movie, series, youtube_video, audiobook, ebook or
-    general. subject: the artist/genre/title it names. sentiment -1..1 (default from kind),
+    watch or listen) | fact. domain: track, movie, series, youtube_video, audiobook, ebook, game
+    or general. subject: the artist/genre/title it names. sentiment -1..1 (default from kind),
     confidence 0..1 (how sure you are)."""
     return await _api(ctx, "POST", f"/v1/users/{_u(user)}/facts", body={
         "statement": statement, "kind": kind, "domain": domain, "subject": subject,

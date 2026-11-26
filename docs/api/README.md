@@ -39,14 +39,14 @@ directly only from trusted server-side players.
 
 - **Event**: something a person did with an item: `played`, `completed`, `skipped`, `favorited`,
   `rated`, `added_to_playlist`, `searched` and so on. Each event has a source (`mono`, `jellyfin`,
-  `navidrome`, ...), the source's own item id, an `item_type` (`track`, `movie`, `series`,
-  `series_episode`, `youtube_video`, `audiobook`, `ebook`) and optional `device_context`. The event
-  store is append-only.
+  `navidrome`, `umbra`, ...), the source's own item id, an `item_type` (`track`, `movie`, `series`,
+  `series_episode`, `youtube_video`, `audiobook`, `ebook`, `game`) and optional `device_context`. The
+  event store is append-only.
 - **Item**: identified by `(source, source_item_id)`. Muse knows an item from its metadata (text
   embedding), its sound (CLAP embedding plus features such as tempo, key and energy, for music),
   and how people use it (behaviour embedding, transitions).
 - **Person**: one canonical `user_id` plus any linked ids (their Jellyfin user, Mono account,
-  Navidrome user, ...). Everything about "a user" covers all their ids. In paths, `me` means the
+  Navidrome user, Umbra profile, ...). Everything about "a user" covers all their ids. In paths, `me` means the
   caller.
 - **Taste**: per person and domain, in three spaces (metadata, sound, behaviour), split into
   **facets** (the distinct sides of their taste), with **context tastes** (night, weekend, TV, car)
@@ -118,12 +118,15 @@ curl -H "$H" "$MUSE/v1/users/me/recommendations?item_type=track&limit=20&source=
 
 | Parameter | Meaning |
 |---|---|
-| `source` | only items from these sources: `mono` (playable in Mono), `catalog` (not in the library yet) |
+| `source` | only items from these sources: `mono` (playable in Mono), `umbra` (games in this person's Umbra library), `catalog` (not in the library yet) |
 | `mood` | a preset (`focus`, `chill`, `workout`, `party`, `sleep`, `sad`, `happy`, `cooking`, `rainy`, `light`, `intense`, `cozy`, ...) or a few words |
 | `taste_from` | rank one domain with another's taste: `item_type=movie&taste_from=track` |
 | `blend` | 0 to 1, how much cross-domain taste to mix in |
 | `explore_ratio` | 0 to 1, share of deliberate wildcards |
 | `tz` | the person's IANA time zone, for time-of-day context |
+| `installed` | games only: `true` = installed, `false` = owned but not installed |
+| `max_age` | kids profiles: only titles rated for this age or younger (film certification, PEGI for games); `allow_unrated=true` keeps unrated ones |
+| `surface` | where the list is shown (`umbra-home`, ...): separate rotation and impression stats per row |
 
 Each item carries `score`, `confidence`, `explore`, `facet` (which side of your taste it serves),
 `generators` (how it was found), `explanation` (every weighted term of the score), `why` (readable
@@ -156,6 +159,16 @@ curl -H "$H" "$MUSE/v1/users/me/next?source=mono&source_item_id=<id>&n=3&history
 ```bash
 curl -H "$H" "$MUSE/v1/users/me/why-not/jellyfin/<item id>"
 # {"recommendable": false, "blockers": ["filtered by something you told Muse: Never suggest musicals"], "rank": ..., "detail": {...}}
+```
+
+**Games** (`item_type=game`, from [Umbra](../adapters/umbra.md)): only games in the person's own
+library, never ones they played or skipped. Each item adds `because` (the game it is closest to
+among the ones the person played most lately, the source of "Because you played Valheim"),
+`installed`, `cover_url`, `game_modes`, `themes` and `certification` (PEGI):
+
+```bash
+curl -H "$H" "$MUSE/v1/users/me/recommendations?item_type=game&source=umbra&limit=20"                 # Because you played...
+curl -H "$H" "$MUSE/v1/users/me/recommendations?item_type=game&source=umbra&installed=false&limit=10"  # owned, not installed
 ```
 
 Groups are covered under [Groups and Home Assistant](#groups-and-home-assistant).
@@ -316,6 +329,10 @@ curl -H "Authorization: Bearer $MUSE_ADMIN_TOKEN" "$MUSE/v1/users"       # every
 
 Only link accounts that belong to the same person: linking shares the whole profile.
 
+Sources whose accounts have no UUID (an [Umbra](../adapters/umbra.md) family profile) use a stable
+derived id, `muse_schema.source_user_id("umbra", "<host id>", "<profile id>")`, and redeem a code for
+it as the source (`X-Muse-Api-Key` + `X-Muse-User: <that id>`, body `{"code": ..., "label": "Umbra: Dad"}`).
+
 ## Your data
 
 ```bash
@@ -383,6 +400,19 @@ curl -X POST http://127.0.0.1:8771/events -H 'X-Muse-Api-Key: <key>' -H 'content
 }'
 ```
 
+A game session from Umbra (`minutes_played` sets the weight; see [`../adapters/umbra.md`](../adapters/umbra.md)
+for the library, `installed` and the full metadata):
+
+```bash
+curl -X POST http://127.0.0.1:8771/events -H 'X-Muse-Api-Key: <umbra key>' -H 'content-type: application/json' -d '{
+  "user_id": "<profile uuid>", "source": "umbra", "source_item_id": "steam:1245620", "item_type": "game", "action": "played",
+  "timestamp": "2026-11-26T21:40:00Z",
+  "metadata": {"title": "Elden Ring", "genres": ["RPG", "Adventure"], "themes": ["Action", "Fantasy", "Open world"],
+               "game_modes": ["Single player", "Multiplayer"], "pegi": 16, "igdb_id": 119133, "cover_url": "https://...",
+               "summary": "...", "keywords": ["dark fantasy", "boss fights"], "minutes_played": 95, "dedupe_key": "session:<id>"}
+}'
+```
+
 Guidelines:
 - Send `cataloged` once per item with rich metadata, so Muse can recommend it before anyone plays it.
 - Put `metadata.dedupe_key` on everything you might re-send.
@@ -395,6 +425,11 @@ Actions and default weights: `shared/muse_schema/event.py`.
 **A player's "Recommended for you" row** (Mono does exactly this):
 `GET /recommendations/{user}?item_type=track&source=mono&tz=...` on the Recommendation API with
 a read key. Show `why[0]` under each item.
+
+**Umbra's home screen** (per family profile): `GET /v1/users/me/recommendations?item_type=game&source=umbra&surface=umbra-home`
+as the profile (Umbra key + `X-Muse-User`). Group the items by `because.source_item_id` into
+"Because you played <because.title>" rows; add `installed=false` for an "In your library" row
+and `max_age=<n>` on kids profiles.
 
 **Autoplay that flows**: when two songs are left in the queue, call
 `GET /next/{user}?source=mono&source_item_id=<current>&history=mono:<id>...&playable_source=mono`

@@ -125,7 +125,7 @@ async def healthz() -> dict[str, str]:
 
 # Domains the multi-space engine serves (sound, sessions, sequencing); films and series go to
 # the taste engine unless the request asks for something only the multi-space engine does.
-MULTISPACE_TYPES = {"track", "youtube_video", "audiobook", "ebook"}
+MULTISPACE_TYPES = {"track", "youtube_video", "audiobook", "ebook", "game"}
 
 
 @app.get("/recommendations/{user_id}")
@@ -151,6 +151,7 @@ async def recommendations(
     engine_name: str | None = Query(None, alias="engine", description="taste | multispace (default: chosen by item type and parameters)"),
     max_age: int | None = Query(None, ge=0, le=21, description="kids profiles: only titles rated for this age or younger"),
     allow_unrated: bool = Query(False, description="with max_age: also titles without a known rating"),
+    installed: bool | None = Query(None, description="games: true = only installed, false = owned but not installed (Umbra library)"),
 ) -> dict:
     """Ranked, explained recommendations. Films and series come from the taste engine
     (canonical titles, calibrated lists); music, YouTube and books, and any request that names a
@@ -158,10 +159,10 @@ async def recommendations(
     with `why` (readable reasons) and `explanation` (weighted terms)."""
     if max_age is None:
         return await _recommend(user_id, item_type, limit, explore_ratio, mood, surface, include_unavailable, log, at, source,
-                                taste_from, blend, tz, device, device_class, room, use_context, engine_name)
+                                taste_from, blend, tz, device, device_class, room, use_context, engine_name, installed)
     # Over-fetch, then keep what the profile may see (unknown ratings only with allow_unrated).
     body = await _recommend(user_id, item_type, min(100, limit * 3), explore_ratio, mood, surface, include_unavailable, False, at,
-                            source, taste_from, blend, tz, device, device_class, room, use_context, engine_name)
+                            source, taste_from, blend, tz, device, device_class, room, use_context, engine_name, installed)
     body["recommendations"] = filter_age(body.get("recommendations") or [], max_age, allow_unrated)[:limit]
     body["max_age"] = max_age
     return body
@@ -172,8 +173,12 @@ def filter_age(items: list[dict], max_age: int | None, allow_unrated: bool = Fal
 
 
 async def _recommend(user_id, item_type, limit, explore_ratio, mood, surface, include_unavailable, log, at, source, taste_from,
-                     blend, tz, device, device_class, room, use_context, engine_name) -> dict:
+                     blend, tz, device, device_class, room, use_context, engine_name, installed=None) -> dict:
     _check_type(item_type)
+    if installed is not None and item_type != "game":
+        raise HTTPException(status_code=400, detail="installed only applies to item_type=game")
+    if item_type == "game" and engine_name == "taste" and installed is not None:
+        raise HTTPException(status_code=400, detail="installed needs the multispace engine (the default for games)")
     if engine_name not in (None, "taste", "multispace"):
         raise HTTPException(status_code=400, detail="engine must be taste or multispace")
     wants_multi = engine_name == "multispace" or (
@@ -181,7 +186,7 @@ async def _recommend(user_id, item_type, limit, explore_ratio, mood, surface, in
 
     async def multi() -> dict:
         return await MS.recommendations(user_id, item_type, limit, explore_ratio, source, taste_from, blend, mood, tz, device,
-                                        device_class, room, use_context, surface, log)
+                                        device_class, room, use_context, surface, log, installed)
 
     if wants_multi:
         return {**await multi(), "engine": "multispace"}
