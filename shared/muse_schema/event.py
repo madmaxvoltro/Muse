@@ -37,11 +37,13 @@ class Source(str, Enum):
     IMDB = "imdb"
     NETFLIX = "netflix"
     TRAKT = "trakt"
+    LASTFM = "lastfm"
+    LISTENBRAINZ = "listenbrainz"
 
 
 IMPORT_SOURCES: frozenset[str] = frozenset(
     {Source.YOUTUBE, Source.SPOTIFY, Source.SOUNDCLOUD, Source.GOODREADS, Source.STORYGRAPH, Source.LETTERBOXD,
-     Source.IMDB, Source.NETFLIX, Source.TRAKT}
+     Source.IMDB, Source.NETFLIX, Source.TRAKT, Source.LASTFM, Source.LISTENBRAINZ}
 )
 
 

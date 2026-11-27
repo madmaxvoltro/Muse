@@ -5,7 +5,7 @@
     python adapters/importer/import_history.py --kind netflix --profile Max --user <uuid> ViewingActivity.csv
     python adapters/importer/import_history.py --kind youtube --user <uuid> takeout-*.zip
 
-Kinds: youtube, spotify, soundcloud, letterboxd, imdb, netflix, trakt. See
+Kinds: youtube, spotify, soundcloud, letterboxd, imdb, netflix, trakt, lastfm, listenbrainz. See
 shared/muse_taste/importers.py for which files of each export are read.
 
 Env: MUSE_INGESTION_URL (default http://127.0.0.1:8771), MUSE_IMPORT_KEY (a key whose
@@ -23,7 +23,7 @@ from pathlib import Path
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--kind", required=True, choices=["youtube", "spotify", "soundcloud", "letterboxd", "imdb", "netflix", "trakt"])
+    ap.add_argument("--kind", required=True, choices=["youtube", "spotify", "soundcloud", "letterboxd", "imdb", "netflix", "trakt", "lastfm", "listenbrainz"])
     ap.add_argument("--user", required=True, help="Muse user id (the Jellyfin user GUID)")
     ap.add_argument("--profile", help="Netflix: only this profile")
     ap.add_argument("files", nargs="+", type=Path)

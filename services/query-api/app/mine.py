@@ -106,7 +106,9 @@ async def update_goal(user: str, goal_id: str, body: GoalPatch, p: Principal = D
 
 
 @router.post("/v1/users/{user}/imports/{kind}")
-async def import_history(user: str, kind: str, files: list[UploadFile] = File(...), p: Principal = Depends(writer)) -> dict:
+async def import_history(user: str, kind: str, files: list[UploadFile] = File(...),
+                         profile: str | None = Query(None, max_length=100, description="Netflix ViewingActivity.csv: only this profile"),
+                         p: Principal = Depends(writer)) -> dict:
     """Upload export files (or a zip of them). Re-importing the same export adds nothing."""
     if kind not in importers.KINDS:
         raise HTTPException(422, f"kind must be one of {importers.KINDS}")
@@ -117,7 +119,7 @@ async def import_history(user: str, kind: str, files: list[UploadFile] = File(..
             raise HTTPException(413, f"{f.filename} is too large")
         raw.append((f.filename or "upload", data))
     try:
-        events = importers.parse(kind, raw)
+        events = importers.parse(kind, raw, options={"profile": profile} if profile else None)
     except (ValueError, KeyError, UnicodeDecodeError) as e:
         raise HTTPException(422, f"could not read that {kind} export: {e}")
     if not events:

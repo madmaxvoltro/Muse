@@ -8,15 +8,21 @@ importing the same file twice changes nothing.
               Takeout; the HTML variant is parsed best-effort), search-history.json,
               subscriptions.csv, liked-videos playlist CSV. YouTube Music plays become tracks.
   spotify     Privacy > "Extended streaming history" (Streaming_History_Audio_*.json) or the
-              basic account data (StreamingHistory*_music_*.json, YourLibrary.json).
+              basic account data (StreamingHistory*_music_*.json, YourLibrary.json). Also
+              Exportify CSVs (exportify.net, instant): Liked Songs and playlists.
   soundcloud  Best effort: any CSV/JSON with title + artist/user columns, or a plain list of
               soundcloud.com track URLs (e.g. copied likes). SoundCloud's export format is not
               documented, so this parser is deliberately lenient.
   letterboxd  Settings > Data > Export: ratings.csv, diary.csv, watched.csv, watchlist.csv, likes.
   imdb        Your Ratings / Watchlist > Export (ratings.csv, watchlist.csv).
   netflix     Account > Download your personal information: ViewingActivity.csv
-              (option: profile name, since a Netflix account is often shared).
+              (option: profile name, since a Netflix account is often shared). Or the instant
+              one: netflix.com/viewingactivity > Download all (NetflixViewingHistory.csv, one
+              profile, Title + Date in the account's locale).
   trakt       JSON exports of history / ratings / watchlist (API response shapes).
+  lastfm      Scrobbles as CSV: lastfm-to-csv (artist, album, track, date; no header) or
+              exports with uts / utc_time, artist, album, track columns. "loved" files = likes.
+  listenbrainz  Settings > Export listens: the zip of listens/*.jsonl, or the older JSON array.
 
 Mapping ratings to thumbs: 5-star scale (Letterboxd) >=4.5 love, >=3.5 up, <=2 down, in
 between "watched" only. 10-point scale (IMDb, Trakt) >=9 love, >=7 up, <=4 down.
@@ -34,7 +40,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterable
 from urllib.parse import parse_qs, unquote, urlparse
 
-KINDS = ("youtube", "spotify", "soundcloud", "letterboxd", "imdb", "netflix", "trakt")
+KINDS = ("youtube", "spotify", "soundcloud", "letterboxd", "imdb", "netflix", "trakt", "lastfm", "listenbrainz")
 RATED_WEIGHTS = {-1: -1.0, 1: 1.0, 2: 2.0}
 
 
@@ -133,6 +139,8 @@ def parse(kind: str, filename: str, data: bytes, options: dict | None = None) ->
         "imdb": _imdb,
         "netflix": _netflix,
         "trakt": _trakt,
+        "lastfm": _lastfm,
+        "listenbrainz": _listenbrainz,
     }[kind]
     events: list[dict] = []
     for name, blob in _files(filename, data):
@@ -242,6 +250,8 @@ def _youtube_html(text: str) -> list[dict]:
 
 def _spotify(name: str, data: bytes, opts: dict) -> list[dict]:
     lname = name.lower().rsplit("/", 1)[-1]
+    if lname.endswith(".csv"):
+        return _exportify(name, data)
     if not lname.endswith(".json"):
         return []
     try:
@@ -281,6 +291,30 @@ def _spotify(name: str, data: bytes, opts: dict) -> list[dict]:
             sid = f"{artist}|{title}"
             action = "skipped" if ms < 30000 else "played"
             out.append(_ev("spotify", "track", action, ts, sid, {"title": title, "artist": artist}, f"sp:{sid}:{s.get('endTime')}"))
+    return out
+
+
+def _exportify(name: str, data: bytes) -> list[dict]:
+    """exportify.net: one CSV per playlist, "Liked Songs" for the likes. Added At = when."""
+    rows = _csv_rows(data)
+    if not rows or "Track Name" not in rows[0]:
+        return []
+    stem = name.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    liked = "liked" in stem.lower()
+    out: list[dict] = []
+    for r in rows:
+        title = r.get("Track Name")
+        artists = r.get("Artist Name(s)") or r.get("Artist Name") or ""
+        artist = artists.split(",")[0].strip()
+        if not title or not artist:
+            continue
+        sid = r.get("Track URI") or f"{artist}|{title}"
+        md = {"title": title, "artist": artist, "album": r.get("Album Name"), **({} if liked else {"playlist": stem})}
+        ts = _parse_dt(r.get("Added At"))
+        if liked:
+            out.append(_ev("spotify", "track", "favorited", ts, sid, md, f"splike:{sid}"))
+        else:
+            out.append(_ev("spotify", "track", "added_to_playlist", ts, sid, md, f"sppl:{stem}:{sid}"))
     return out
 
 
@@ -432,7 +466,7 @@ def _duration_s(d: str) -> int:
 
 def _netflix(name: str, data: bytes, opts: dict) -> list[dict]:
     if "viewingactivity" not in name.lower().replace("_", "").replace(" ", ""):
-        return []
+        return _netflix_history(name, data)
     want_profile = (opts.get("profile") or "").strip().lower()
     out: list[dict] = []
     for r in _csv_rows(data):
@@ -455,6 +489,51 @@ def _netflix(name: str, data: bytes, opts: dict) -> list[dict]:
             progress = min(secs / (110 * 60) * 100, 100.0)
             action = "completed" if secs >= 60 * 60 else "played"
             out.append(_ev("netflix", "movie", action, ts, title, {"title": title}, f"nf:{title}:{r.get('Start Time')}", progress=progress))
+    return out
+
+
+def _loose_dates(values: list[str]) -> list[datetime | None]:
+    """Dates in whatever locale an account uses: 11/23/26, 23-11-2026, 23.11.26, 2026-11-23.
+    Day or month first is decided for the whole file: any first number above 12 means day."""
+    parts = [re.split(r"[/.\-]", v.strip()) if v else [] for v in values]
+    iso = all(len(p) == 3 and len(p[0]) == 4 for p in parts if p)
+    day_first = any(len(p) == 3 and p[0].isdigit() and int(p[0]) > 12 for p in parts) and not iso
+    out: list[datetime | None] = []
+    for p in parts:
+        try:
+            if len(p) != 3:
+                raise ValueError
+            a, b, c = (int(x) for x in p)
+            if iso:
+                y, m, d = a, b, c
+            else:
+                (d, m) = (a, b) if day_first else (b, a)
+                y = c + 2000 if c < 100 else c
+            out.append(datetime(y, m, d, 20, 0, tzinfo=timezone.utc))
+        except ValueError:
+            out.append(None)
+    return out
+
+
+def _netflix_history(name: str, data: bytes) -> list[dict]:
+    """netflix.com/viewingactivity > Download all: Title,Date for one profile, no durations."""
+    if not name.lower().endswith(".csv"):
+        return []
+    rows = _csv_rows(data)
+    if not rows or set(rows[0]) != {"Title", "Date"}:
+        return []
+    out: list[dict] = []
+    for r, ts in zip(rows, _loose_dates([r.get("Date") or "" for r in rows])):
+        title = r.get("Title") or ""
+        if not title:
+            continue
+        series, rest = split_netflix_title(title)
+        # Listed means started; how far is unknown, so a play rather than a completion.
+        if series:
+            out.append(_ev("netflix", "series_episode", "played", ts, f"{series}::{rest}", {"title": rest, "series_title": series},
+                           f"nfh:{title}:{r.get('Date')}", progress=80))
+        else:
+            out.append(_ev("netflix", "movie", "played", ts, title, {"title": title}, f"nfh:{title}:{r.get('Date')}", progress=80))
     return out
 
 
@@ -503,3 +582,92 @@ def _trakt(name: str, data: bytes, opts: dict) -> list[dict]:
 
 def with_user(events: Iterable[dict], user_id: str) -> list[dict]:
     return [{**e, "user_id": user_id} for e in events]
+
+
+# ---- Last.fm --------------------------------------------------------------------------------
+
+def _lastfm(name: str, data: bytes, opts: dict) -> list[dict]:
+    lname = name.lower().rsplit("/", 1)[-1]
+    if not lname.endswith(".csv"):
+        return []
+    loved = "loved" in lname
+    text = data.decode("utf-8-sig", errors="replace")
+    reader = list(csv.reader(io.StringIO(text)))
+    if not reader:
+        return []
+    head = [h.strip().lower() for h in reader[0]]
+    out: list[dict] = []
+
+    def emit(artist: str, album: str, track: str, ts: datetime | None, raw_when: str) -> None:
+        if not artist or not track:
+            return
+        sid = f"{artist}|{track}"
+        md = {"title": track, "artist": artist, "album": album}
+        if loved:
+            out.append(_ev("lastfm", "track", "favorited", ts, sid, md, f"lfmlove:{sid}"))
+        else:
+            out.append(_ev("lastfm", "track", "played", ts, sid, md, f"lfm:{sid}:{raw_when}"))
+
+    if "artist" in head and ("track" in head or "name" in head or "title" in head):
+        ix = {h: i for i, h in enumerate(head)}
+        ti = ix.get("track", ix.get("name", ix.get("title")))
+        for row in reader[1:]:
+            get = lambda k: row[ix[k]].strip() if k in ix and ix[k] < len(row) else ""  # noqa: E731
+            when = get("uts") or get("utc_time") or get("date") or get("timestamp")
+            ts = _lastfm_dt(when)
+            emit(get("artist"), get("album"), row[ti].strip() if ti is not None and ti < len(row) else "", ts, when)
+    else:  # lastfm-to-csv: artist, album, track, date
+        for row in reader:
+            if len(row) >= 3:
+                when = row[3].strip() if len(row) > 3 else ""
+                emit(row[0].strip(), row[1].strip(), row[2].strip(), _lastfm_dt(when), when)
+    return out
+
+
+def _lastfm_dt(s: str) -> datetime | None:
+    s = (s or "").strip()
+    if s.isdigit():
+        return datetime.fromtimestamp(int(s), timezone.utc)
+    for fmt in ("%d %b %Y %H:%M", "%d %b %Y, %H:%M", "%d %B %Y %H:%M"):
+        try:
+            return datetime.strptime(s, fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            pass
+    return _parse_dt(s)
+
+
+# ---- ListenBrainz ---------------------------------------------------------------------------
+
+def _listenbrainz(name: str, data: bytes, opts: dict) -> list[dict]:
+    lname = name.lower().rsplit("/", 1)[-1]
+    if not (lname.endswith(".jsonl") or lname.endswith(".json")):
+        return []
+    text = data.decode("utf-8", errors="replace").strip()
+    if not text:
+        return []
+    try:
+        payload = json.loads(text)
+        listens = payload if isinstance(payload, list) else payload.get("payload", {}).get("listens", []) if isinstance(payload, dict) else []
+    except json.JSONDecodeError:  # JSON lines
+        listens = []
+        for line in text.splitlines():
+            try:
+                listens.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+    out: list[dict] = []
+    for li in listens:
+        if not isinstance(li, dict):
+            continue
+        tm = li.get("track_metadata") or {}
+        artist, title = tm.get("artist_name"), tm.get("track_name")
+        if not artist or not title:
+            continue
+        info = tm.get("additional_info") or {}
+        mbid = (tm.get("mbid_mapping") or {}).get("recording_mbid") or info.get("recording_mbid")
+        at = li.get("listened_at")
+        ts = datetime.fromtimestamp(at, timezone.utc) if isinstance(at, (int, float)) else _parse_dt(str(at or ""))
+        sid = mbid or f"{artist}|{title}"
+        md = {"title": title, "artist": artist, "album": tm.get("release_name"), "recording_mbid": mbid}
+        out.append(_ev("listenbrainz", "track", "played", ts, sid, md, f"lb:{artist}|{title}:{at}"))
+    return out

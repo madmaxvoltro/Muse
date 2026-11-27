@@ -319,11 +319,16 @@ Only link accounts that belong to the same person: linking shares the whole prof
 ## Your data
 
 ```bash
-# Imports: Spotify extended history / liked songs, YouTube Takeout, Goodreads, StoryGraph, SoundCloud (files or a zip)
+# Imports (files or a zip): spotify (extended history, liked songs, Exportify CSVs), youtube (Takeout),
+# lastfm (scrobble CSV), listenbrainz (export zip), soundcloud, letterboxd, imdb, trakt,
+# netflix (ViewingActivity.csv with ?profile=, or the per-profile NetflixViewingHistory.csv), goodreads, storygraph
 curl -X POST -H "$H" -F "files=@my_spotify_data.zip" "$MUSE/v1/users/me/imports/spotify"
+curl -X POST -H "$H" -F "files=@letterboxd-export.zip" "$MUSE/v1/users/me/imports/letterboxd"
+curl -X POST -H "$H" -F "files=@NetflixViewingHistory.csv" "$MUSE/v1/users/me/imports/netflix"
 curl -X POST -H "$H" -F "files=@watch-history.json" "$MUSE/v1/users/me/imports/youtube"
 curl -X POST -H "$H" -F "files=@goodreads_library_export.csv" "$MUSE/v1/users/me/imports/goodreads"
 
+curl -H "$H" "$MUSE/v1/users/me/imports"                                                       # earlier imports and their counts
 curl -H "$H" "$MUSE/v1/users/me/export" > muse-export.json                                     # everything
 curl -X DELETE -H "$H" "$MUSE/v1/users/me/events?since=2026-11-14&until=2026-11-17&confirm=true" # forget a weekend
 curl -X DELETE -H "$H" "$MUSE/v1/users/me?confirm=true"                                         # erase the person entirely

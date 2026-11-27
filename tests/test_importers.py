@@ -78,3 +78,44 @@ def test_trakt_history_and_ratings():
 def test_soundcloud_url_list():
     evs = parse("soundcloud", "likes.txt", b"https://soundcloud.com/some-artist/great-track\nnot a url\n")
     assert evs[0]["metadata"]["artist"] == "some artist" and evs[0]["metadata"]["title"] == "great track"
+
+
+def test_netflix_download_all_locale_dates():
+    us = "Title,Date\n\"Dark: Season 1: Secrets\",11/23/26\nThe Irishman,1/2/25\n"
+    evs = parse("netflix", "NetflixViewingHistory.csv", us.encode())
+    assert [(e["item_type"], e["action"]) for e in evs] == [("series_episode", "played"), ("movie", "played")]
+    assert evs[0]["timestamp"].startswith("2026-11-23") and evs[1]["timestamp"].startswith("2025-01-02")
+    nl = "Title,Date\nThe Irishman,23-11-2026\nRoma,02-01-2025\n"
+    assert [e["timestamp"][:10] for e in parse("netflix", "NetflixViewingHistory.csv", nl.encode())] == ["2026-11-23", "2025-01-02"]
+    # other CSVs in a Netflix data zip are not viewing history
+    assert parse("netflix", "MessagesSentByNetflix.csv", b"Profile Name,Sent Utc,Title\nMax,2024-01-01,Hi\n") == []
+
+
+def test_exportify_likes_and_playlists():
+    head = "Track URI,Track Name,Artist Name(s),Album Name,Added At\n"
+    liked = parse("spotify", "Liked_Songs.csv", (head + "spotify:track:1,Oceaan,\"Racoon,Other\",Liverpool Rain,2024-05-01T10:00:00Z\n").encode())
+    assert liked[0]["action"] == "favorited" and liked[0]["metadata"]["artist"] == "Racoon"
+    pl = parse("spotify", "Night_Drive.csv", (head + "spotify:track:2,Nightcall,Kavinsky,OutRun,2024-05-02T10:00:00Z\n").encode())
+    assert pl[0]["action"] == "added_to_playlist" and pl[0]["metadata"]["playlist"] == "Night_Drive"
+
+
+def test_lastfm_both_layouts():
+    bare = "Radiohead,OK Computer,Airbag,31 Jan 2020 12:34\nRadiohead,OK Computer,Airbag,01 Feb 2020 12:34\n"
+    evs = parse("lastfm", "scrobbles.csv", bare.encode())
+    assert len(evs) == 2 and evs[0]["timestamp"].startswith("2020-01-31") and evs[0]["metadata"]["title"] == "Airbag"
+    head = "uts,utc_time,artist,artist_mbid,album,album_mbid,track,track_mbid\n1700000000,14 Nov 2023,Björk,,Post,,Army of Me,\n"
+    evs = parse("lastfm", "export.csv", head.encode())
+    assert evs[0]["metadata"]["artist"] == "Björk" and evs[0]["timestamp"].startswith("2023-11-14")
+    assert parse("lastfm", "loved_tracks.csv", bare.encode())[0]["action"] == "favorited"
+
+
+def test_listenbrainz_jsonl_zip():
+    line = {"listened_at": 1700000000, "track_metadata": {"artist_name": "Massive Attack", "track_name": "Teardrop", "release_name": "Mezzanine",
+                                                          "mbid_mapping": {"recording_mbid": "abc-123"}}}
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("listens/2023/11.jsonl", json.dumps(line) + "\n" + json.dumps({**line, "listened_at": 1700000300}) + "\n")
+        z.writestr("user.json", json.dumps({"user_name": "max"}))
+    evs = parse("listenbrainz", "listenbrainz_max.zip", buf.getvalue())
+    assert len(evs) == 2 and evs[0]["source_item_id"] == "abc-123" and evs[0]["metadata"]["album"] == "Mezzanine"
+    assert len(parse("listenbrainz", "listens.json", json.dumps([line]).encode())) == 1

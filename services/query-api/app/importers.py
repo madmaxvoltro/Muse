@@ -10,6 +10,10 @@ derived from the service's own data, so importing the same export twice changes 
 * goodreads  — library export CSV: stars -> rating, to-read -> watchlist, read -> completed.
 * storygraph — export CSV: same idea, did-not-finish -> skipped.
 * soundcloud — likes/history as CSV (title, artist[, date]) or JSON.
+
+Everything else muse_taste.importers reads (letterboxd, imdb, netflix, trakt, lastfm,
+listenbrainz, and Exportify CSVs for spotify) goes through those shared parsers, one unpacked
+file at a time, so the zip limits below apply to them too.
 """
 
 from __future__ import annotations
@@ -22,7 +26,10 @@ import unicodedata
 from datetime import datetime, timezone
 from typing import Any, Iterator
 
-KINDS = ("spotify", "youtube", "goodreads", "storygraph", "soundcloud")
+from muse_taste import importers as shared
+
+LOCAL_KINDS = ("spotify", "youtube", "goodreads", "storygraph", "soundcloud")
+KINDS = LOCAL_KINDS + tuple(k for k in shared.KINDS if k not in LOCAL_KINDS)
 
 
 def _key(*parts: str | None) -> str:
@@ -191,7 +198,17 @@ MAX_UNZIPPED = 1_000_000_000  # zip bombs: refuse archives that expand beyond 1 
 MAX_FILES = 2000
 
 
-def parse(kind: str, files: list[tuple[str, bytes]], _depth: int = 0) -> list[dict]:
+def _shared(kind: str, name: str, raw: bytes, options: dict) -> list[dict]:
+    """A shared parser's events in this module's shape (_ev)."""
+    out = []
+    for e in shared.parse(kind, name, raw, options):
+        md = {k: v for k, v in e["metadata"].items() if k not in ("dedupe_key", "imported")}
+        out.append(_ev(e["item_type"], e["source_item_id"], e["action"], _ts(e["timestamp"]), md, e["metadata"]["dedupe_key"],
+                       weight=e.get("action_weight"), progress=e.get("progress_pct")))
+    return out
+
+
+def parse(kind: str, files: list[tuple[str, bytes]], _depth: int = 0, options: dict | None = None) -> list[dict]:
     out: list[dict] = []
     for name, raw in files:
         if name.lower().endswith(".zip"):
@@ -200,11 +217,17 @@ def parse(kind: str, files: list[tuple[str, bytes]], _depth: int = 0) -> list[di
             if _depth > 0:
                 continue  # no zips inside zips
             with zipfile.ZipFile(io.BytesIO(raw)) as z:
-                infos = [i for i in z.infolist() if i.filename.lower().endswith((".json", ".csv"))]
+                infos = [i for i in z.infolist() if i.filename.lower().endswith((".json", ".jsonl", ".csv"))]
                 if len(infos) > MAX_FILES or sum(i.file_size for i in infos) > MAX_UNZIPPED:
                     raise ValueError("archive too large once unpacked")
                 inner = [(i.filename, z.read(i)) for i in infos]
-            out += parse(kind, inner, _depth + 1)
+            out += parse(kind, inner, _depth + 1, options)
+            continue
+        if kind not in PARSERS:
+            out += _shared(kind, name, raw, options or {})
+            continue
+        if kind == "spotify" and name.lower().endswith(".csv"):
+            out += _shared(kind, name, raw, {})  # Exportify: liked songs and playlists
             continue
         if kind == "spotify" and not re.search(r"(stream|history|library)", name, re.I):
             continue  # other files in a Spotify export (userdata, inferences...) aren't taste

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 import io
 import json
 import sys
@@ -51,6 +52,15 @@ def test_parsers():
     assert len(imp.parse("spotify", [("my_spotify_data.zip", buf.getvalue())])) == 2
     sc = imp.parse("soundcloud", [("likes.csv", b"Title,Artist,Created At\nNight Drive,Kavinsky,2024-01-02\n")])
     assert sc[0]["action"] == "favorited" and sc[0]["metadata"]["title"] == "Kavinsky - Night Drive"
+    # kinds only the shared parsers know, through the same zip handling
+    assert {"letterboxd", "imdb", "netflix", "trakt", "lastfm", "listenbrainz"} <= set(imp.KINDS)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("letterboxd/ratings.csv", "Date,Name,Year,Letterboxd URI,Rating\n2024-01-01,Heat,1995,https://boxd.it/x,5\n")
+    lb = imp.parse("letterboxd", [("letterboxd-export.zip", buf.getvalue())])
+    assert lb[0]["action"] == "rated" and lb[0]["metadata"]["title"] == "Heat" and isinstance(lb[0]["timestamp"], datetime)
+    ex = imp.parse("spotify", [("Liked_Songs.csv", b"Track URI,Track Name,Artist Name(s),Added At\nspotify:track:1,Oceaan,Racoon,2024-05-01T10:00:00Z\n")])
+    assert ex[0]["action"] == "favorited"
 
 
 async def test_import_export_forget(world):
