@@ -15,9 +15,10 @@ DOMAIN_LABELS = {
     "youtube_video": "YouTube videos",
     "audiobook": "audiobooks",
     "ebook": "books",
+    "game": "games",
     "general": "anything",
 }
-ITEM_TYPES = ["movie", "series", "series_episode", "youtube_video", "track", "audiobook", "ebook"]
+ITEM_TYPES = ["movie", "series", "series_episode", "youtube_video", "track", "audiobook", "ebook", "game"]
 DOMAINS = ITEM_TYPES + ["general"]
 
 # Actions that say something about taste (not 'cataloged', 'paused').
@@ -29,7 +30,8 @@ SIGNAL_ACTIONS = [
 
 def summarize_metadata(item_type: str, md: dict[str, Any]) -> dict[str, Any]:
     """The bits of an item's metadata worth showing a person or an assistant."""
-    keep = ("title", "artist", "album", "year", "genres", "duration_s", "series", "season", "episode", "channel", "author", "language")
+    keep = ("title", "artist", "album", "year", "genres", "duration_s", "series", "season", "episode", "channel", "author", "language",
+            "themes", "game_modes", "pegi", "cover_url", "igdb_id")
     out = {k: md[k] for k in keep if md.get(k) not in (None, "", [])}
     desc = md.get("description")
     if desc:

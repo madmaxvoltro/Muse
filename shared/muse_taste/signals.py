@@ -36,6 +36,11 @@ ABANDON_AFTER_DAYS = 14.0
 ABANDON_MAX_PROGRESS = 60.0
 COMPLETE_PROGRESS = 85.0  # credits roll; Jellyfin often never marks these "played"
 MUSIC_SKIP_PROGRESS = 30.0
+# Games (Umbra) have no progress: playtime is the evidence. Hours saturate (a 200-hour game is
+# loved, but not 25x more than an 8-hour one); a session with unknown length counts this long.
+GAME_HOURS_SCALE = 8.0
+GAME_UNKNOWN_SESSION_MIN = 20.0
+GAME_SEEN_MINUTES = 15.0
 
 RATING_PREF = {-1: -1.5, 1: 1.0, 2: 2.0}
 
@@ -170,6 +175,9 @@ def _aggregate_item(key: str, evs: list[SignalEvent], now: datetime) -> ItemSign
     passed = 0
     reason: str | None = None
     intent = 0.0
+    game_minutes = 0.0  # sum of played sessions
+    game_total = 0.0  # the largest cumulative playtime a source reported (metadata.total_minutes)
+    game_days: set[str] = set()
 
     for e in evs:
         a = e.action
@@ -208,6 +216,9 @@ def _aggregate_item(key: str, evs: list[SignalEvent], now: datetime) -> ItemSign
             else:
                 last_progress_ts = e.timestamp
             plays += 1
+            if e.item_type == "game":
+                game_minutes += _minutes(e.metadata.get("minutes_played"), GAME_UNKNOWN_SESSION_MIN)
+                game_days.add(e.timestamp.date().isoformat())
             if e.item_type == "track" and p is not None and p < MUSIC_SKIP_PROGRESS:
                 skips += 1
         elif a == "skipped":
@@ -220,6 +231,8 @@ def _aggregate_item(key: str, evs: list[SignalEvent], now: datetime) -> ItemSign
             reason = str(e.metadata.get("reason") or "") or None
         elif a in INTENT_ACTIONS:
             intent = max(intent, INTENT_ACTIONS[a])
+        if e.item_type == "game" and e.metadata.get("total_minutes") is not None:
+            game_total = max(game_total, _minutes(e.metadata.get("total_minutes"), 0.0))
 
     # ---- explicit judgements win ----------------------------------------------------------
     if rating is not None:
@@ -252,6 +265,7 @@ def _aggregate_item(key: str, evs: list[SignalEvent], now: datetime) -> ItemSign
     conf = 0.0
     is_series = item_type == "series"
     is_track = item_type == "track"
+    is_game = item_type == "game"
     idle_days = (now - last_progress_ts).total_seconds() / 86400.0 if last_progress_ts else 0.0
 
     if favorited:
@@ -295,6 +309,28 @@ def _aggregate_item(key: str, evs: list[SignalEvent], now: datetime) -> ItemSign
                 conf += 0.3 * skips
                 sig.evidence.append("usually skipped")
         sig.seen = listens > 0
+    elif is_game:
+        minutes = max(game_minutes, game_total)
+        hours = minutes / 60.0
+        if completions_days:
+            pref += 1.0
+            conf += 2.0
+            sig.evidence.append("finished")
+        if minutes >= GAME_SEEN_MINUTES:
+            pref += 1.2 * (1.0 - math.exp(-hours / GAME_HOURS_SCALE))
+            conf += math.log1p(hours) + 0.2 * len(game_days)
+            sig.evidence.append(f"{hours:.0f} h played" if hours >= 1 else f"{minutes:.0f} min played")
+            sig.in_progress = not completions_days and idle_days <= 30
+        elif plays and not completions_days and idle_days > ABANDON_AFTER_DAYS:
+            pref -= 0.2  # tried it for a few minutes, never came back
+            conf += 0.4
+            sig.abandoned = reason is None
+            sig.evidence.append("tried briefly")
+        if skips and hours < 1.0:
+            pref -= 0.4 * min(skips, 2)
+            conf += 0.4 * min(skips, 2)
+            sig.evidence.append("skipped")
+        sig.seen = bool(completions_days) or minutes >= GAME_SEEN_MINUTES or bool(skips)  # a skipped pick isn't offered again
     else:
         n_complete = len(completions_days)
         if n_complete or max_progress >= COMPLETE_PROGRESS:
@@ -349,6 +385,13 @@ def _aggregate_item(key: str, evs: list[SignalEvent], now: datetime) -> ItemSign
     sig.preference = pref
     sig.confidence = conf
     return sig
+
+
+def _minutes(v: Any, default: float) -> float:
+    try:
+        return max(float(v), 0.0) if v is not None else default
+    except (TypeError, ValueError):
+        return default
 
 
 def total_confidence(signals: dict[str, ItemSignal]) -> float:

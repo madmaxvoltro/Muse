@@ -19,6 +19,7 @@ class Source(str, Enum):
     NAVIDROME = "navidrome"
     AUDIOBOOKSHELF = "audiobookshelf"
     MONO = "mono"  # self-hosted music server (github.com/madmaxvoltro/mono), item_type "track"
+    UMBRA = "umbra"  # family game-streaming host (Sunshine fork), item_type "game"; docs/adapters/umbra.md
     VESPER = "vesper"  # reserved; Vesper sends video events as "jellyfin" so ids join (docs/vesper.md)
     # Muse itself: answers to its questions (onboarding, this-or-that, abandon reasons) and
     # things an assistant told it (query API / MCP)
@@ -53,6 +54,7 @@ class ItemType(str, Enum):
     TRACK = "track"
     AUDIOBOOK = "audiobook"
     EBOOK = "ebook"
+    GAME = "game"  # a video game (Umbra); source_item_id is store-qualified, e.g. "steam:1245620"
     SEARCH_QUERY = "search_query"
     CHAT = "chat"
 
@@ -126,6 +128,42 @@ class Event(BaseModel):
     progress_pct: float | None = Field(default=None, ge=0, le=100)
     metadata: dict[str, Any] = Field(default_factory=dict)
     device_context: dict[str, Any] | None = None
+
+
+# Games: a `played` event is one play session and its weight grows with the minutes played
+# (metadata.minutes_played, else duration_ms), so a five-minute look counts far less than an
+# evening with a game. Saturates towards a completion's weight; never more.
+GAME_PLAY_MIN_WEIGHT = 0.05
+GAME_PLAY_SATURATION_MINUTES = 90.0
+
+
+def game_minutes(metadata: dict | None, duration_ms: int | None = None) -> float | None:
+    """Minutes played in one session: metadata.minutes_played, else duration_ms."""
+    v = (metadata or {}).get("minutes_played")
+    try:
+        if v is not None:
+            return max(float(v), 0.0)
+    except (TypeError, ValueError):
+        pass
+    return max(duration_ms / 60000.0, 0.0) if duration_ms else None
+
+
+def game_play_weight(minutes: float | None) -> float:
+    """action_weight of a game `played` session: 0.05 for a glance, ~0.24 for 20 minutes,
+    ~0.53 for an hour, ~0.75 for two hours, approaching 1.0 (a completion). Unknown minutes
+    get the plain `played` default."""
+    if minutes is None:
+        return DEFAULT_ACTION_WEIGHTS[Action.PLAYED]
+    import math
+
+    return round(GAME_PLAY_MIN_WEIGHT + (1.0 - GAME_PLAY_MIN_WEIGHT) * (1.0 - math.exp(-minutes / GAME_PLAY_SATURATION_MINUTES)), 4)
+
+
+def default_weight(e: "Event") -> float:
+    """The weight an event gets when the sender didn't set one."""
+    if e.action == Action.PLAYED and e.item_type == ItemType.GAME:
+        return game_play_weight(game_minutes(e.metadata, e.duration_ms))
+    return DEFAULT_ACTION_WEIGHTS[e.action]
 
 
 # Thumbs → action_weight for `rated` events. A thumbs down weighs like `rejected`, "love this"

@@ -26,10 +26,12 @@ from muse_taste.store import blind_canon, payload_for, payload_hash, seal_canon_
 logger = logging.getLogger("muse.worker.catalog")
 
 # Keys that describe one event, not the item: never merged into item metadata.
-EVENT_ONLY_KEYS = {"dedupe_key", "value", "via", "reason", "question_id", "imported", "query_id", "canon_key", "response", "members", "subkind"}
+EVENT_ONLY_KEYS = {"dedupe_key", "value", "via", "reason", "question_id", "imported", "query_id", "canon_key", "response", "members", "subkind",
+                  # per-person game state (Umbra), not facts about the game
+                  "minutes_played", "total_minutes", "installed", "owned", "session_id"}
 # Sources whose items are playable in the household's own libraries (Jellyfin for video,
-# Mono and Navidrome for music, Audiobookshelf for books).
-LIBRARY_SOURCES = {"jellyfin", "mono", "navidrome", "audiobookshelf"}
+# Mono and Navidrome for music, Audiobookshelf for books, Umbra for games).
+LIBRARY_SOURCES = {"jellyfin", "mono", "navidrome", "audiobookshelf", "umbra"}
 
 
 def _clean(md: dict | None) -> dict:
@@ -39,7 +41,7 @@ def _clean(md: dict | None) -> dict:
 def _strength(key: str | None) -> int:
     if not key:
         return 0
-    return 3 if key.startswith("tmdb:") else 2 if key.startswith(("imdb:", "tvdb:", "yt:", "ytchannel:", "track:", "book:")) else 1
+    return 3 if key.startswith(("tmdb:", "igdb:")) else 2 if key.startswith(("imdb:", "tvdb:", "yt:", "ytchannel:", "track:", "book:", "game:")) else 1
 
 
 def open_item(row: Any) -> dict[str, Any]:

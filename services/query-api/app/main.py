@@ -362,14 +362,22 @@ async def recommend(
     source: list[str] | None = Query(None),
     mood: str | None = Query(None, description="a mood preset or a few words"),
     tz: str | None = None,
+    installed: bool | None = Query(None, description="games: true = only installed, false = owned but not installed (Umbra library)"),
+    max_age: int | None = Query(None, ge=0, le=21, description="kids profiles: only titles rated for this age or younger (PEGI for games)"),
+    allow_unrated: bool = Query(False, description="with max_age: also titles without a known rating"),
+    surface: str | None = Query(None, max_length=40, description="where the list is shown (separate rotation per surface), e.g. umbra-home"),
     p: Principal = Depends(current_principal),
 ) -> dict:
+    if installed is not None and item_type != "game":
+        raise HTTPException(400, "installed only applies to item_type=game")
     pool = await get_pool()
     async with pool.acquire() as conn:
         uid = await resolve_user(conn, p, user)
         try:
             recs = await recclient.recommendations(str(uid), item_type, limit=limit, explore_ratio=explore_ratio,
-                                                   taste_from=taste_from, blend=blend, source=source, mood=mood, tz=tz)
+                                                   taste_from=taste_from, blend=blend, source=source, mood=mood, tz=tz,
+                                                   installed=installed, max_age=max_age,
+                                                   allow_unrated=allow_unrated if max_age is not None else None, surface=surface)
         except recclient.RecUnavailable as e:
             raise HTTPException(503, f"recommendation API unavailable: {e}")
         items = recs.get("recommendations", [])
@@ -618,7 +626,7 @@ async def capabilities(p: Principal = Depends(current_principal)) -> dict:
     pool = await get_pool()
     async with pool.acquire() as conn:
         rows = await conn.fetch("SELECT source, item_type, count(*) AS n, max(\"timestamp\") AS last FROM event GROUP BY 1, 2")
-    known = ["jellyfin", "arr", "freetube", "searxng", "openwebui", "navidrome", "audiobookshelf", "mono"]
+    known = ["jellyfin", "arr", "freetube", "searxng", "openwebui", "navidrome", "audiobookshelf", "mono", "umbra"]
     present = sorted({r["source"] for r in rows})
     return {
         "sources": [{"source": r["source"], "item_type": r["item_type"], "events": r["n"], "last": r["last"].isoformat()} for r in rows],

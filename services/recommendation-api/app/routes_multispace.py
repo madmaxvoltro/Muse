@@ -33,7 +33,7 @@ from .ranker import weights_for
 from .scoring import EXPLORE_RATIO_DEFAULT, apply_knowledge
 
 QDRANT_URL = os.environ.get("MUSE_QDRANT_URL", "http://qdrant:6333")
-ITEM_TYPES = ["movie", "series", "series_episode", "youtube_video", "track", "audiobook", "ebook"]
+ITEM_TYPES = ["movie", "series", "series_episode", "youtube_video", "track", "audiobook", "ebook", "game"]
 TASTE_BUCKETS = ITEM_TYPES + ["_combined"]
 
 import logging
@@ -111,6 +111,14 @@ def _item_json(it: E.Item, facts, ctx, pref_summary=None) -> dict:
     }
     if it.audio:
         out["audio"] = {k: it.audio[k] for k in ("bpm", "key", "camelot", "energy", "danceability") if k in it.audio}
+    if it.payload.get("official_rating"):
+        out["certification"] = it.payload["official_rating"]  # kids profiles (max_age) filter on it
+    if it.item_type == "game":
+        for k in ("cover_url", "game_modes", "themes", "igdb_id", "year"):
+            if it.payload.get(k) not in (None, "", []):
+                out[k] = it.payload[k]
+        out["installed"] = it.installed
+        out["because"] = it.because
     if it.source == "catalog":
         out["in_library"] = False
         for k in ("artist", "preview_url", "recording_mbid", "artist_mbid"):
@@ -151,6 +159,7 @@ async def recommendations(
     use_context: bool = Query(True, description="apply stored context signals (mood, activity, weather, calendar)"),
     surface: str = Query("recommendations", description="where this list is shown, for impression logging"),
     log: bool = Query(True, description="log impressions (what was shown), which is how Muse learns from lists"),
+    installed: bool | None = Query(None, description="games: true = only installed, false = owned but not installed (library sources)"),
 ) -> dict:
     if item_type not in ITEM_TYPES:
         raise HTTPException(status_code=400, detail=f"item_type must be one of {ITEM_TYPES}")
@@ -163,8 +172,11 @@ async def recommendations(
         explore_ratio = float(ctx.mood_def.get("explore")) if ctx.mood_def.get("explore") is not None else \
             float(p.overlay.get("explore_ratio") or EXPLORE_RATIO_DEFAULT)
     base = {"user_id": user_id, "canonical_user_id": str(p.canonical), "item_type": item_type, "context": ctx.summary(), "taste": p.taste_how}
+    if item_type == "game" and installed is not None:
+        base["installed"] = installed
     async with pool.acquire() as conn:
-        found = await E.generate(conn, qdrant(), p, ctx, sources=source, exclude_sources=p.overlay.get("disabled_sources") or None)
+        found = await E.generate(conn, qdrant(), p, ctx, sources=source, exclude_sources=p.overlay.get("disabled_sources") or None,
+                                 installed=installed if item_type == "game" else None)
         if not found:
             return {**base, "recommendations": [], "note": "cold-start: no taste vector yet"}
         items = await E.featurize(conn, qdrant(), p, ctx, found)

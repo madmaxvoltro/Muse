@@ -66,6 +66,17 @@ into the document because overviews say what *happens* and taste is mostly about
 (e.g. [Language-Based User Profiles for Recommendation](https://arxiv.org/abs/2402.15623),
 Dai, Zhou & Joachims).
 
+**Games** (Umbra, `item_type=game`, domain `games`): the canonical key is `igdb:<id>` when Umbra
+knows the IGDB id, else the store id (`game:steam:1245620`), so the same game in two profiles'
+libraries is one title. The document is title + genres + themes + game modes + IGDB summary +
+keywords + developers; IGDB keywords become `k:` tags, themes `th:`, modes `m:` (co-op people
+want co-op). Signals read playtime instead of progress: `minutes_played` per session (or the
+host's `total_minutes`), saturating around 8 hours; a finish adds to it, a few minutes never
+resumed is a mild abandon, a skip a clear no (`muse_taste.signals`). Lists come from the
+multi-space engine, restricted to the person's own library and optionally to games that are
+(not) installed, with "Because you played X" from the person's most-played recent games
+(`services/recommendation-api/app/games.py`). See [`adapters/umbra.md`](adapters/umbra.md).
+
 ## 2. Signals: from events to one judgement per title
 
 `signals.py` reduces a person's events per canonical title to **preference** (signed) and
@@ -429,5 +440,8 @@ Half-lives, abandon rules and default weights are named constants at the top of
 - SoundCloud has no documented export format; that importer is deliberately lenient. YouTube's
   HTML Takeout is parsed best-effort; choose JSON.
 - Music and books have no TMDB-like enrichment yet (MusicBrainz / Open Library would be the
-  next step); they work on adapter metadata + embeddings.
+  next step); they work on adapter metadata + embeddings. Games likewise rely on what Umbra
+  sends (IGDB fields when it has them); Muse does not call IGDB itself.
+- Game groups ("what can we play together") use the generic group scoring; they don't yet
+  require that every member owns the game.
 - Household CF needs ≥3 titles judged by both people before it trusts the overlap.

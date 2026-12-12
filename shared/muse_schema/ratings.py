@@ -1,7 +1,7 @@
 """Official ratings -> minimum age, for profile ceilings (Vesper kids profiles).
 
 Jellyfin stores whatever the metadata provider returned: "PG-13", "TV-MA", "12", "NL-12",
-"FSK 16", "GB-15", "12A", "AL"... This normalises the common systems (US MPA and TV
+"FSK 16", "GB-15", "12A", "AL"... Games carry PEGI ("PEGI 12", Umbra). This normalises the common systems (US MPA and TV
 guidelines, NL Kijkwijzer, DE FSK, UK BBFC, FR, AU) to an age. Unknown or unrated -> None,
 which a ceiling treats as "not allowed" unless allow_unrated is set.
 """
@@ -24,7 +24,7 @@ _TABLE = {
     "APPROVED": 0, "PASSED": 0, "ALL AGES": 0,
 }
 _UNRATED = {"NR", "UR", "UNRATED", "NOT RATED", "N/A", ""}
-_PREFIX = re.compile(r"^(?:[A-Z]{2}|FSK|KIJKWIJZER|BBFC|CNC|MPAA|MPA|OFLC|ACB)[\s\-/:]+")
+_PREFIX = re.compile(r"^(?:[A-Z]{2}|FSK|KIJKWIJZER|BBFC|CNC|MPAA|MPA|OFLC|ACB|PEGI|USK)[\s\-/:]+")
 
 
 def min_age(rating: str | None) -> int | None:

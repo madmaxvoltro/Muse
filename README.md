@@ -78,7 +78,9 @@ Added since (see `docs/api/README.md` for everything as API): the catalog, audio
 deep taste (facets, sound, behaviour, preference models), the new engine with next/radio/groups,
 context and moods, goals, imports, exports and privacy controls, webhooks and a weekly digest,
 Navidrome and Audiobookshelf adapters, a learned ranker. A data-security audit is in
-`docs/security-audit.md`. Earlier: Mono as a music source (see `docs/adapters/mono.md`), linked identities, facts and
+`docs/security-audit.md`. Video games from Umbra (the family game-streaming host): per-profile
+libraries, "Because you played" and owned-but-not-installed picks (see `docs/adapters/umbra.md`).
+Earlier: Mono as a music source (see `docs/adapters/mono.md`), linked identities, facts and
 questions that feed the taste vector, the query API (`services/query-api`) and the MCP server
 (`services/mcp-server`). These are covered by an end-to-end test suite (`tests/`, runs the
 embedding worker, recommendation API, query API and MCP server against a real Postgres). See `docs/architecture.md` for the full design, and

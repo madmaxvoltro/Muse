@@ -134,13 +134,7 @@ async def embed_new_content(
                 PointStruct(
                     id=content_point_id(row["source"], row["source_item_id"]),
                     vector=vector,
-                    payload={
-                        "source": row["source"],
-                        "source_item_id": row["source_item_id"],
-                        "item_type": row["item_type"],
-                        "title": (row["metadata"] or {}).get("title", ""),
-                        "genres": (row["metadata"] or {}).get("genres", []) or [],
-                    },
+                    payload=content.content_payload(row["source"], row["source_item_id"], row["item_type"], dict(row["metadata"] or {})),
                 )
             )
 
