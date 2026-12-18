@@ -69,6 +69,19 @@ async def test_curator_controls(world, db):
     assert (await c.post("/v1/admin/curator/items/book/1/keep", headers=ADMIN)).status_code == 400
 
 
+async def test_curator_limits(world, db):
+    c = world["client"]
+    await _seed(db)
+    r = await c.patch("/v1/admin/curator", json={"daily_titles": 1, "movie_gb": 60}, headers=ADMIN)
+    assert r.status_code == 200, r.text
+    limits = r.json()["limits"]
+    assert limits["daily_titles"] == 1 and limits["movie_gb"] == 60 and limits["added_last_24h"] == 0
+    r = await c.patch("/v1/admin/curator", json={"daily_titles": 0}, headers=ADMIN)  # 0 stops adding, it is not "unset"
+    assert r.json()["limits"]["daily_titles"] == 0 and r.json()["limits"]["movie_gb"] == 60
+    assert (await c.patch("/v1/admin/curator", json={"daily_titles": -1}, headers=ADMIN)).status_code == 422
+    assert (await c.patch("/v1/admin/curator", json={"daily_titles": 2}, headers=as_mono())).status_code == 403
+
+
 async def test_pairing_is_single_use_and_mints_tokens(world, db):
     c = world["client"]
     body = {"purpose": "vesper", "payload": {"reco_url": "https://muse.lan:8443/reco", "read_key": "vesper:abc"}, "admin_token": True}

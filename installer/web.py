@@ -177,7 +177,10 @@ def make_handler(state: State):
                 return self._json({"ok": good, "msg": msg})
             if path == "/api/check/tmdb":
                 key = body.get("key") or tool.read_secret("tmdb_api_key")
-                return self._json({"ok": bool(key) and tool.check_tmdb(key), "msg": "TMDB key works" if key else "no key"})
+                works = tool.check_tmdb(key) if key else False
+                if works is None:  # Muse only reaches TMDB over its VPN; no check from this machine
+                    return self._json({"ok": True, "msg": "TMDB key saved; Muse checks it over its VPN"})
+                return self._json({"ok": bool(works), "msg": ("TMDB key works" if works else "TMDB rejected the key") if key else "no key"})
             if path == "/api/check/arr":
                 app = body.get("app", "radarr")
                 key = body.get("key") or tool.read_secret(f"{app}_api_key")

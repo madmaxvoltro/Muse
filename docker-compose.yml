@@ -163,6 +163,8 @@ services:
       MUSE_QDRANT_API_KEY_FILE: /run/secrets/qdrant_api_key
       TMDB_API_KEY_FILE: /run/secrets/tmdb_api_key
       MUSE_TMDB_LANGUAGE: ${MUSE_TMDB_LANGUAGE:-en-US}
+      MUSE_TMDB_CACHE_DAYS: ${MUSE_TMDB_CACHE_DAYS:-0}  # 0: a title is asked for once and kept
+      MUSE_EXTERNAL_PROXY: ${MUSE_EXTERNAL_PROXY:-}  # internet requests only (TMDB): http://vpn:8888 with --profile vpn
       MUSE_TIMEZONE: ${MUSE_TIMEZONE:-UTC}
     secrets: [muse_master_key, db_muse_worker, qdrant_api_key, tmdb_api_key, embed_api_key, llm_api_key]
     volumes: [hf_cache:/cache/hf]
@@ -284,6 +286,7 @@ services:
       MUSE_QDRANT_API_KEY_FILE: /run/secrets/qdrant_read_key
       TMDB_API_KEY_FILE: /run/secrets/tmdb_api_key
       TRAKT_CLIENT_ID: ${TRAKT_CLIENT_ID:-}
+      MUSE_EXTERNAL_PROXY: ${MUSE_EXTERNAL_PROXY:-}  # TMDB/Trakt through the VPN; Radarr/Sonarr stay direct (home network)
       RADARR_URL: ${RADARR_URL:-}
       RADARR_API_KEY_FILE: /run/secrets/radarr_api_key
       SONARR_URL: ${SONARR_URL:-}
@@ -292,11 +295,18 @@ services:
       RADARR_ROOT_FOLDER: ${RADARR_ROOT_FOLDER:-}
       SONARR_QUALITY_PROFILE_NAME: ${SONARR_QUALITY_PROFILE_NAME:-}
       SONARR_ROOT_FOLDER: ${SONARR_ROOT_FOLDER:-}
+      RADARR_ANIME_QUALITY_PROFILE_NAME: ${RADARR_ANIME_QUALITY_PROFILE_NAME:-}  # anime films: own profile + folder
+      RADARR_ANIME_ROOT_FOLDER: ${RADARR_ANIME_ROOT_FOLDER:-}
+      SONARR_ANIME_QUALITY_PROFILE_NAME: ${SONARR_ANIME_QUALITY_PROFILE_NAME:-}  # anime series: own profile + folder, type anime
+      SONARR_ANIME_ROOT_FOLDER: ${SONARR_ANIME_ROOT_FOLDER:-}
       MUSE_CURATOR_ADD_SCORE: ${MUSE_CURATOR_ADD_SCORE:-0.55}
       MUSE_CURATOR_REMOVE_SCORE: ${MUSE_CURATOR_REMOVE_SCORE:-0.10}
       MUSE_CURATOR_BUDGET_GB: ${MUSE_CURATOR_BUDGET_GB:-300}
       MUSE_CURATOR_MIN_FREE_GB: ${MUSE_CURATOR_MIN_FREE_GB:-50}
       MUSE_CURATOR_DAILY_CAP: ${MUSE_CURATOR_DAILY_CAP:-10}
+      MUSE_CURATOR_DAILY_TITLES: ${MUSE_CURATOR_DAILY_TITLES:-}  # whole household per 24h; the admin can change it from Vesper
+      MUSE_CURATOR_MOVIE_GB: ${MUSE_CURATOR_MOVIE_GB:-6}    # assumed film size until Radarr reports it (4K remux: ~60)
+      MUSE_CURATOR_SEASON_GB: ${MUSE_CURATOR_SEASON_GB:-12}
       MUSE_CURATOR_GRACE_HOURS: ${MUSE_CURATOR_GRACE_HOURS:-48}
       MUSE_CURATOR_RECENT_DAYS: ${MUSE_CURATOR_RECENT_DAYS:-30}
       MUSE_CURATOR_TAG: ${MUSE_CURATOR_TAG:-muse}
@@ -400,6 +410,38 @@ services:
     depends_on: [query-api, recommendation-api, ingestion-api]
     networks: [public]
 
+  # Optional: Muse's own way out to the internet (--profile vpn). Mullvad WireGuard in gluetun with
+  # its HTTP proxy on vpn:8888. Only internet requests use it (MUSE_EXTERNAL_PROXY: TMDB, Trakt);
+  # Radarr/Sonarr, Jellyfin, Mono and Muse's own services are reached directly. gluetun's firewall
+  # is the kill switch: tunnel down, requests fail (served from cache), nothing leaves unprotected.
+  # Values from a Mullvad WireGuard config: [Interface] Address -> MUSE_VPN_ADDRESSES (IPv4 only),
+  # [Peer] PublicKey / Endpoint -> MUSE_VPN_PUBLIC_KEY, MUSE_VPN_ENDPOINT_IP/_PORT, and the
+  # PrivateKey into secrets/wireguard_private_key.
+  vpn:
+    image: ${MUSE_GLUETUN_IMAGE:-qmcgaw/gluetun:v3}
+    profiles: [vpn]
+    restart: unless-stopped
+    cap_add: [NET_ADMIN]
+    devices: [/dev/net/tun:/dev/net/tun]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      VPN_SERVICE_PROVIDER: custom
+      VPN_TYPE: wireguard
+      VPN_ENDPOINT_IP: ${MUSE_VPN_ENDPOINT_IP:-}
+      VPN_ENDPOINT_PORT: ${MUSE_VPN_ENDPOINT_PORT:-51820}
+      WIREGUARD_PUBLIC_KEY: ${MUSE_VPN_PUBLIC_KEY:-}
+      WIREGUARD_ADDRESSES: ${MUSE_VPN_ADDRESSES:-}
+      WIREGUARD_PRIVATE_KEY_SECRETFILE: /run/secrets/wireguard_private_key
+      DOT: "off"
+      DNS_ADDRESS: ${MUSE_VPN_DNS:-10.64.0.1}  # Mullvad's resolver, inside the tunnel
+      HTTPPROXY: "on"
+      HTTPPROXY_LISTENING_ADDRESS: ":8888"
+      HTTPPROXY_LOG: "off"
+      TZ: ${MUSE_TIMEZONE:-UTC}
+    secrets: [wireguard_private_key]
+    logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
+    networks: [egress]
+
   # Optional: HTTPS for other machines (LAN or Tailscale). --profile tls. Serves the two APIs
   # (and the MCP server) under one TLS port with Caddy's internal CA; `./muse ca` prints the
   # root certificate to trust on the client.
@@ -457,6 +499,7 @@ secrets:
   mcp_read_key: {file: ./secrets/mcp_read_key}
   mcp_answer_key: {file: ./secrets/mcp_answer_key}
   tmdb_api_key: {file: ./secrets/tmdb_api_key}
+  wireguard_private_key: {file: ./secrets/wireguard_private_key}  # Muse's Mullvad key (--profile vpn)
   jellyfin_api_key: {file: ./secrets/jellyfin_api_key}
   radarr_api_key: {file: ./secrets/radarr_api_key}
   sonarr_api_key: {file: ./secrets/sonarr_api_key}

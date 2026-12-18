@@ -206,6 +206,9 @@ async def remove_now(item_type: str, tmdb_id: str, p: Principal = Depends(admin_
 class CuratorSettings(BaseModel):
     paused: bool | None = None
     budget_gb: int | None = Field(None, ge=10, le=100000)
+    daily_titles: int | None = Field(None, ge=0, le=100, description="titles the curator may add per 24 hours, whole household; 0 stops adding")
+    movie_gb: int | None = Field(None, ge=1, le=500, description="assumed size of a film until Radarr reports it")
+    season_gb: int | None = Field(None, ge=1, le=1000, description="assumed size of a season until Sonarr reports it")
 
 
 @router.patch("/v1/admin/curator")
@@ -213,8 +216,9 @@ async def curator_settings(body: CuratorSettings, p: Principal = Depends(admin_o
     pool = await get_pool()
     async with pool.acquire() as conn:
         await conn.execute(
-            "UPDATE curator_setting SET paused = coalesce($1, paused), budget_gb = coalesce($2, budget_gb), updated_at = now() WHERE id",
-            body.paused, body.budget_gb,
+            "UPDATE curator_setting SET paused = coalesce($1, paused), budget_gb = coalesce($2, budget_gb), daily_titles = coalesce($3, daily_titles), "
+            "movie_gb = coalesce($4, movie_gb), season_gb = coalesce($5, season_gb), updated_at = now() WHERE id",
+            body.paused, body.budget_gb, body.daily_titles, body.movie_gb, body.season_gb,
         )
     return await curator_status(activity=30, p=p)
 
@@ -237,6 +241,7 @@ async def curator_status(activity: int = Query(30, ge=0, le=200), p: Principal =
             "SELECT source_item_id, item_type, expires_at, forced FROM soon_gone WHERE whitelisted = FALSE AND removed = FALSE ORDER BY expires_at"
         )
         acts = await conn.fetch("SELECT * FROM curator_activity ORDER BY at DESC LIMIT $1", activity)
+        added_today = await conn.fetchval("SELECT count(*) FROM curator_download_log WHERE downloaded_at > now() - interval '24 hours'")
     last = (s["last_status"] if s else None) or {}
     budget_gb = (s["budget_gb"] if s and s["budget_gb"] else None) or int(last.get("budget_bytes", 300 * 1024**3) / 1024**3)
 
@@ -258,6 +263,10 @@ async def curator_status(activity: int = Query(30, ge=0, le=200), p: Principal =
         "free_bytes": last.get("free_bytes"),
         "last_cycle_at": s["last_cycle_at"].isoformat() if s and s["last_cycle_at"] else None,
         "run_requested": bool(s and s["run_requested_at"]),
+        # the admin's own values win; otherwise what the curator last ran with (its .env defaults)
+        "limits": {**{k: v for k, v in (last.get("limits") or {}).items()},
+                   **{k: s[k] for k in ("daily_titles", "movie_gb", "season_gb") if s and s.get(k) is not None},
+                   "added_last_24h": int(added_today or 0)},
         "errors": last.get("errors", []),
         "counts": {"managed": len(items), "pinned": sum(1 for r in items if r["pinned"]), "soon_gone": len(pending)},
         "soon_gone": [

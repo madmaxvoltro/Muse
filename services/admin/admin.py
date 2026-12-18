@@ -73,12 +73,14 @@ ROLES: dict[str, list[str]] = {
         "GRANT SELECT ON event, impression, user_overlay TO {r}",
         "GRANT SELECT, INSERT, UPDATE, DELETE ON item, canon_item, taste_profile, question_log, ranker_model, ranker_model_user, embedding_worker_state TO {r}",
         "GRANT USAGE ON SEQUENCE ranker_model_id_seq TO {r}",
+        "GRANT SELECT, INSERT, UPDATE ON tmdb_cache TO {r}",  # enrichment asks TMDB once per title
     ],
     "muse_curator": [
         "GRANT SELECT ON event, item, taste_profile, user_overlay, user_alias TO {r}",
         "GRANT SELECT, INSERT, UPDATE ON curator_managed_item, curator_download_log, soon_gone, curator_setting, curator_activity, "
         "admin_notification, notification_log, webhook_delivery TO {r}",
         "GRANT SELECT ON webhook TO {r}",
+        "GRANT SELECT, INSERT, UPDATE ON tmdb_cache TO {r}",  # trending lists, series lookups
     ],
     # The multi-space engine's own services.
     "muse_vector": [  # services/embedding-worker/vector_worker.py: content/taste vectors, deep taste, learned ranker
@@ -96,6 +98,7 @@ ROLES: dict[str, list[str]] = {
         "taste_dirty, user_alias, user_overlay, wanted, webhook, webhook_delivery, admin_notification, pairing_code TO {r}",
         # admin curator controls from Vesper/Mono: keep, remove now, pause, budget
         "GRANT SELECT, UPDATE ON curator_managed_item, curator_setting, soon_gone TO {r}",
+        "GRANT SELECT ON curator_download_log TO {r}",  # titles added today, against the daily limit
         "GRANT SELECT, INSERT ON curator_activity TO {r}",
         "GRANT SELECT, DELETE ON engine_impression TO {r}",
         "GRANT SELECT ON taste_facet, taste_model, catalog_artist, catalog_release, item_audio TO {r}",

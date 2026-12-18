@@ -16,3 +16,4 @@ build/
 secrets/
 *.muse-backup
 exports/
+taskinfo/

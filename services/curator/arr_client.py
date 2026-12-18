@@ -40,6 +40,11 @@ class ArrConfig:
     radarr_root_folder: str | None = None
     sonarr_quality_profile_name: str | None = None
     sonarr_root_folder: str | None = None
+    # anime goes to its own profile and folder (TRaSH [Anime] profiles); unset: like everything else
+    radarr_anime_quality_profile_name: str | None = None
+    radarr_anime_root_folder: str | None = None
+    sonarr_anime_quality_profile_name: str | None = None
+    sonarr_anime_root_folder: str | None = None
     tag: str = "muse"
     series_start: str = "first_season"  # first_season | all
     _tag_ids: dict[str, int] = field(default_factory=dict)
@@ -55,9 +60,17 @@ class ArrConfig:
             radarr_root_folder=os.environ.get("RADARR_ROOT_FOLDER") or None,
             sonarr_quality_profile_name=os.environ.get("SONARR_QUALITY_PROFILE_NAME") or None,
             sonarr_root_folder=os.environ.get("SONARR_ROOT_FOLDER") or None,
+            radarr_anime_quality_profile_name=os.environ.get("RADARR_ANIME_QUALITY_PROFILE_NAME") or None,
+            radarr_anime_root_folder=os.environ.get("RADARR_ANIME_ROOT_FOLDER") or None,
+            sonarr_anime_quality_profile_name=os.environ.get("SONARR_ANIME_QUALITY_PROFILE_NAME") or None,
+            sonarr_anime_root_folder=os.environ.get("SONARR_ANIME_ROOT_FOLDER") or None,
             tag=(os.environ.get("MUSE_CURATOR_TAG") or "muse").strip().lower(),
             series_start=os.environ.get("MUSE_CURATOR_SERIES_START", "first_season"),
         )
+
+    def __post_init__(self) -> None:
+        if self.tag in FAST_LANE_TAGS:
+            raise ValueError(f"MUSE_CURATOR_TAG={self.tag!r} is the fast (no-VPN) download lane; the curator only uses the private lane")
 
     def enabled(self, item_type: str) -> bool:
         if item_type == "movie":
@@ -83,6 +96,38 @@ def _target(item_type: str, config: ArrConfig) -> tuple[str, dict, str | None, s
     raise ValueError(f"arr client not applicable for item_type={item_type}")
 
 
+# Tags that route a download to a client without the VPN (it exposes the home IP to peers).
+# Reserved for a person's "Tonight" request; the curator never sets them.
+FAST_LANE_TAGS = {"fast"}
+
+
+def is_anime(item_type: str, payload: dict) -> bool:
+    """Anime by what Radarr/Sonarr's lookup says: Sonarr's series type or an "Anime" genre;
+    for films, "Anime", or "Animation" in Japanese."""
+    genres = {str(g).lower() for g in payload.get("genres") or []}
+    if "anime" in genres:
+        return True
+    if item_type != "movie":
+        return str(payload.get("seriesType") or "").lower() == "anime"
+    lang = payload.get("originalLanguage") or {}
+    lang = lang.get("name") if isinstance(lang, dict) else lang
+    return "animation" in genres and str(lang or "").lower() in ("japanese", "ja")
+
+
+def _anime_target(item_type: str, config: ArrConfig) -> tuple[str | None, str | None]:
+    if item_type == "movie":
+        return config.radarr_anime_quality_profile_name, config.radarr_anime_root_folder
+    return config.sonarr_anime_quality_profile_name, config.sonarr_anime_root_folder
+
+
+async def _without_fast_lane(client: httpx.AsyncClient, base_url: str, headers: dict, tag_ids: set[int]) -> list[int]:
+    """Drops any fast-lane tag a lookup carried over: the curator's adds stay on the private lane."""
+    if not tag_ids:
+        return []
+    fast = {int(t["id"]) for t in await _get(client, base_url, headers, "tag") if str(t.get("label", "")).lower() in FAST_LANE_TAGS}
+    return sorted(tag_ids - fast)
+
+
 def _endpoint(item_type: str) -> str:
     return "movie" if item_type == "movie" else "series"
 
@@ -105,9 +150,10 @@ async def _pick_quality_profile_id(client: httpx.AsyncClient, base_url: str, hea
     return profiles[0]["id"]
 
 
-async def root_folder(client: httpx.AsyncClient, config: ArrConfig, item_type: str) -> dict:
+async def root_folder(client: httpx.AsyncClient, config: ArrConfig, item_type: str, preferred: str | None = None) -> dict:
     """The root folder the curator adds into: {path, freeSpace, ...}."""
     base_url, headers, _, preferred_path = _target(item_type, config)
+    preferred_path = preferred or preferred_path
     folders = await _get(client, base_url, headers, "rootfolder")
     if not folders:
         raise RuntimeError(f"no root folders configured at {base_url}")
@@ -159,9 +205,15 @@ async def add_wanted(client: httpx.AsyncClient, config: ArrConfig, item_type: st
     arr-internal item ID (needed later to remove it — distinct from tmdb/tvdb id).
     """
     base_url, headers, quality_name, _ = _target(item_type, config)
-    quality_profile_id = await _pick_quality_profile_id(client, base_url, headers, quality_name)
-    root_folder_path = (await root_folder(client, config, item_type))["path"]
     tag_id = await ensure_tag(client, config, item_type)
+
+    async def placement(payload: dict) -> tuple[int, str, bool]:
+        """Quality profile id, root folder and whether it is anime (its own profile and folder)."""
+        anime = is_anime(item_type, payload)
+        anime_profile, anime_root = _anime_target(item_type, config) if anime else (None, None)
+        profile_id = await _pick_quality_profile_id(client, base_url, headers, anime_profile or quality_name)
+        root = (await root_folder(client, config, item_type, anime_root))["path"]
+        return profile_id, root, anime
 
     if item_type == "movie":
         lookup = await client.get(f"{base_url}{API}/movie/lookup/tmdb", headers=headers, params={"tmdbId": tmdb_or_tvdb_id})
@@ -173,11 +225,12 @@ async def add_wanted(client: httpx.AsyncClient, config: ArrConfig, item_type: st
             payload = payload[0]
         if payload.get("id"):  # already in Radarr (added by a person): never take it over silently
             raise RuntimeError(f"tmdbId={tmdb_or_tvdb_id} is already in Radarr")
+        quality_profile_id, root_folder_path, _ = await placement(payload)
         payload.update(
             qualityProfileId=quality_profile_id,
             rootFolderPath=root_folder_path,
             monitored=True,
-            tags=sorted(set(payload.get("tags") or []) | {tag_id}),
+            tags=await _without_fast_lane(client, base_url, headers, set(payload.get("tags") or []) | {tag_id}),
             addOptions={"searchForMovie": True},
         )
         resp = await client.post(f"{base_url}{API}/movie", headers=headers, json=payload)
@@ -194,13 +247,14 @@ async def add_wanted(client: httpx.AsyncClient, config: ArrConfig, item_type: st
         if config.series_start == "first_season" and payload.get("seasons"):
             payload["seasons"], _ = _first_season_only(payload["seasons"])
             add_options["monitor"] = "firstSeason"  # Sonarr v4; v3 reads the per-season flags above
+        quality_profile_id, root_folder_path, anime = await placement(payload)
         payload.update(
             qualityProfileId=quality_profile_id,
             rootFolderPath=root_folder_path,
-            seriesType=payload.get("seriesType") or "standard",
+            seriesType="anime" if anime else (payload.get("seriesType") or "standard"),
             seasonFolder=True,
             monitored=True,
-            tags=sorted(set(payload.get("tags") or []) | {tag_id}),
+            tags=await _without_fast_lane(client, base_url, headers, set(payload.get("tags") or []) | {tag_id}),
             addOptions=add_options,
         )
         resp = await client.post(f"{base_url}{API}/series", headers=headers, json=payload)

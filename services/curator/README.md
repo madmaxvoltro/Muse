@@ -33,9 +33,21 @@ admin's feed (`muse_schema.notify.admin`, `GET /v1/admin/notifications?domain=vi
 | `MUSE_CURATOR_GRACE_HOURS` | 48 | Soon Gone |
 | `MUSE_CURATOR_RECENT_DAYS` | 30 | watched within = never removed |
 | `MUSE_CURATOR_DAILY_CAP` | 10 | adds per person per day, scaled down for quiet profiles |
+| `MUSE_CURATOR_DAILY_TITLES` | (none) | adds for the whole household per 24 hours; the admin can change it from Vesper (`PATCH /v1/admin/curator {daily_titles}`), 0 stops adding |
+| `MUSE_CURATOR_MOVIE_GB` / `_SEASON_GB` | 6 / 12 | assumed size until Radarr/Sonarr report the real one; raise for 4K remux profiles (~60 a film). Also settable from the admin |
 | `MUSE_CURATOR_TAG` | muse | tag in Radarr/Sonarr |
 | `MUSE_CURATOR_SERIES_START` | first_season | or `all` |
 | `MUSE_CURATOR_ADD_SCORE` / `_REMOVE_SCORE` | 0.55 / 0.10 | thresholds |
+
+## Anime and download lanes
+
+- Set `RADARR_ANIME_QUALITY_PROFILE_NAME` / `RADARR_ANIME_ROOT_FOLDER` and the `SONARR_ANIME_*`
+  pair to give anime its own profile and folder. A title is anime when Radarr/Sonarr's lookup
+  says so: an "Anime" genre, Sonarr's series type, or "Animation" in Japanese for films. Anime
+  series are added with series type `anime`. Unset: anime is added like anything else.
+- The curator only ever uses the private download lane. A download client tagged `fast` (no
+  VPN, exposes the home IP) is for a person's "Tonight" request in Vesper. The curator drops
+  that tag from anything it adds and refuses `MUSE_CURATOR_TAG=fast`.
 
 ## Known gaps
 

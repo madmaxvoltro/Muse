@@ -137,6 +137,7 @@ Enable them with `COMPOSE_PROFILES` in `.env` (comma separated), then `./muse up
 | `searxng` | SearxNG search history adapter | `SEARXNG_UPSTREAM_URL` |
 | `mcp` | MCP server so an assistant can ask you Muse's questions | `MUSE_MCP_USER_ID` |
 | `tls` | HTTPS for other machines (set automatically in lan/tailscale mode) | |
+| `vpn` | Muse's own way out to the internet: Mullvad WireGuard in gluetun. TMDB and Trakt go only through it; Radarr/Sonarr, Jellyfin and Mono stay direct | a Mullvad WireGuard config: see [Private metadata](#private-metadata-tmdb-over-a-vpn) |
 
 GPU: setup detects an NVIDIA GPU and adds `docker-compose.gpu.yml` (needs the NVIDIA Container
 Toolkit). It also offers an optional local Ollama for the LLM features.
@@ -173,6 +174,35 @@ From the terminal:
 ./muse curator remove series 1399    # remove now
 ./muse curator budget 800            # GB
 ./muse curator pause | resume | run
+```
+
+## Private metadata (TMDB over a VPN)
+
+TMDB makes recommendations much better (keywords, cast, "fans also liked"), but every lookup
+tells TMDB which titles you have. Muse keeps that away from you:
+
+* **Only through the VPN.** Internet requests (TMDB, Trakt) go through Muse's own gluetun
+  container. Without it TMDB is off (`MUSE_EXTERNAL_REQUIRE_PROXY`, on by default), and
+  `./muse setup` / `./muse doctor` don't test the key from this machine either. Local services
+  (Radarr/Sonarr, Jellyfin, Mono) are always reached directly.
+* **Asked once.** Every TMDB answer is kept in `tmdb_cache` (encrypted, the key is a blind
+  index). A title is never asked for twice; trending lists refresh every 12 hours
+  (`MUSE_TMDB_LIST_CACHE_HOURS`). Set `MUSE_TMDB_CACHE_DAYS` if you want titles refreshed. When
+  the tunnel or TMDB is down, Muse serves what it has.
+* **An account that isn't you.** Make the TMDB account with an alias email.
+* **No key at all?** Films still come in with TMDB data through Radarr's Discover list (Radarr
+  asks its own metadata server, no key).
+
+Setup, from a Mullvad WireGuard config (`Account > WireGuard configuration`):
+
+```
+# secrets/wireguard_private_key   <- the [Interface] PrivateKey
+MUSE_VPN_ADDRESSES=10.x.x.x/32    # [Interface] Address, the IPv4 part only
+MUSE_VPN_PUBLIC_KEY=...           # [Peer] PublicKey
+MUSE_VPN_ENDPOINT_IP=...          # [Peer] Endpoint, before the colon
+MUSE_VPN_ENDPOINT_PORT=51820
+MUSE_EXTERNAL_PROXY=http://vpn:8888
+COMPOSE_PROFILES=...,vpn
 ```
 
 ## Connecting clients

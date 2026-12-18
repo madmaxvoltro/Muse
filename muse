@@ -54,7 +54,7 @@ SECRET_FILES = [
     "muse_master_key", "postgres_password", "db_muse_ingest", "db_muse_reco", "db_muse_worker", "db_muse_curator",
     "qdrant_api_key", "qdrant_read_key", "adapter_keys", "adapter_key_jellyfin", "adapter_key_arr", "adapter_key_searxng",
     "read_keys", "status_token", "mcp_read_key", "mcp_answer_key", "tmdb_api_key", "jellyfin_api_key",
-    "radarr_api_key", "sonarr_api_key", "embed_api_key", "llm_api_key",
+    "radarr_api_key", "sonarr_api_key", "embed_api_key", "llm_api_key", "wireguard_private_key",
     # multi-space engine services: query API, vector worker, catalog, audio analyzer, scheduler
     "db_muse_query", "db_muse_vector", "db_muse_catalog", "db_muse_audio", "db_muse_scheduler",
     "admin_token", "adapter_key_mono", "query_read_key", "mono_stream_token",
@@ -223,7 +223,7 @@ def ensure_secrets(provided: dict[str, str]) -> list[str]:
         if _write_secret(name, value):
             created.append(name)
     for name in ("tmdb_api_key", "jellyfin_api_key", "radarr_api_key", "sonarr_api_key", "embed_api_key", "llm_api_key",
-                 "navidrome_password", "navidrome_users", "audiobookshelf_token"):
+                 "navidrome_password", "navidrome_users", "audiobookshelf_token", "wireguard_private_key"):
         if name in provided:
             _write_secret(name, provided[name], overwrite=True)
         elif not (SECRETS / name).exists():
@@ -361,7 +361,13 @@ def check_jellyfin(url: str, key: str) -> tuple[bool, str]:
     return False, f"can't reach Jellyfin at {url} (is the URL right, and reachable from this machine?)"
 
 
-def check_tmdb(key: str) -> bool:
+def check_tmdb(key: str) -> bool | None:
+    """True/False: TMDB accepted/rejected the key. None: not checked here, because Muse only talks
+    to the internet through its VPN (MUSE_EXTERNAL_REQUIRE_PROXY, on by default) and a check from
+    this machine would show TMDB the home address next to the key. The worker checks it over the
+    VPN: ./muse logs embedding-worker."""
+    if env_values().get("MUSE_EXTERNAL_REQUIRE_PROXY", "1").strip().lower() not in ("0", "false", "no", "off"):
+        return None
     if key.startswith("eyJ"):
         code, _ = http_json("https://api.themoviedb.org/3/configuration", {"Authorization": f"Bearer {key}"})
     else:
@@ -505,7 +511,10 @@ def cmd_setup(a: argparse.Namespace) -> None:
     tmdb = a.tmdb_key if a.tmdb_key is not None else (read_secret("tmdb_api_key") or ask("TMDB API key or read token (Enter to skip)", "", secret=True))
     if tmdb:
         works = check_tmdb(tmdb)
-        (ok if works else warn)("TMDB key works" if works else "TMDB rejected the key (saved anyway; fix later with ./muse setup)")
+        if works is None:
+            ok("TMDB key saved; Muse checks it over its VPN, not from this machine (./muse logs embedding-worker)")
+        else:
+            (ok if works else warn)("TMDB key works" if works else "TMDB rejected the key (saved anyway; fix later with ./muse setup)")
     else:
         warn("no TMDB key: recommendations use library metadata only")
     provided["tmdb_api_key"] = tmdb
@@ -822,7 +831,10 @@ def cmd_doctor(a) -> None:
         (ok if good else bad)(msg)
     if read_secret("tmdb_api_key"):
         works = check_tmdb(read_secret("tmdb_api_key"))
-        (ok if works else bad)("TMDB key " + ("works" if works else "rejected"))
+        if works is None:
+            ok("TMDB key set (checked over the VPN by the worker, not from here)")
+        else:
+            (ok if works else bad)("TMDB key " + ("works" if works else "rejected"))
     free = shutil.disk_usage(ROOT).free / 1e9
     (ok if free > 5 else bad)(f"{free:.0f} GB free disk")
     print()

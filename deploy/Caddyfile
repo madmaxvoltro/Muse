@@ -2,6 +2,7 @@
 # Caddy's internal CA issues the certificate; `./muse ca` prints the root to trust on clients.
 {
 	admin off
+	default_sni {$MUSE_TLS_HOST}
 	auto_https disable_redirects
 	servers {
 		protocols h1 h2
@@ -43,7 +44,7 @@ https://{$MUSE_TLS_HOST}:8443 {
 		reverse_proxy query-api:8002
 	}
 	handle /mcp* {
-		reverse_proxy mcp-server:8002
+		reverse_proxy mcp-server:8003
 	}
 	handle {
 		respond "Not found" 404

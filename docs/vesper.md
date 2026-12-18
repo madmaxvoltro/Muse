@@ -169,8 +169,8 @@ household webhook on the `admin` event (`POST /v1/webhooks`) pushes the same JSO
 
 | | |
 |---|---|
-| `GET /v1/admin/curator` | `paused`, `budget_bytes`, `usage_bytes`, `free_bytes`, `last_cycle_at`, `counts`, `soon_gone` (with `expires_at`), `items`, `activity` |
-| `PATCH /v1/admin/curator` | `{"paused": true}` / `{"budget_gb": 500}` |
+| `GET /v1/admin/curator` | `paused`, `budget_bytes`, `usage_bytes`, `free_bytes`, `last_cycle_at`, `limits` (`daily_titles`, `movie_gb`, `season_gb`, `added_last_24h`), `counts`, `soon_gone` (with `expires_at`), `items`, `activity` |
+| `PATCH /v1/admin/curator` | any of `paused`, `budget_gb` (10–100000), `daily_titles` (0–100, whole household per 24 h; 0 stops adding), `movie_gb`, `season_gb` (assumed sizes until Radarr/Sonarr report the real one) |
 | `POST /v1/admin/curator/run` | a full cycle within a minute |
 | `POST /v1/admin/curator/items/{movie\|series}/{tmdb_id}/keep` | never remove (`DELETE` undoes) |
 | `POST /v1/admin/curator/items/{movie\|series}/{tmdb_id}/remove-now` | remove within a minute or two |

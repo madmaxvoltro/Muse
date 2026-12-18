@@ -31,7 +31,8 @@ import httpx
 from muse_schema import notify
 from muse_schema.crypto import P_CURATOR, get_vault
 from muse_taste import embedder as embedder_mod
-from muse_taste.tmdb import TMDBClient
+from muse_taste.external_http import external_client
+from muse_taste.tmdb import TMDBCache, TMDBClient
 from qdrant_client import QdrantClient
 
 from arr_client import ArrConfig, add_wanted, free_bytes, list_items, monitor_next_season, remove_item
@@ -47,13 +48,16 @@ from budget import (
     get_dynamic_daily_cap,
     get_expired_soon_gone,
     get_pending_soon_gone,
+    adds_left_today,
+    estimated_bytes as size_estimate,
+    get_household_adds_today,
     get_settings,
     mark_soon_gone,
     protection,
     record_download,
     save_from_soon_gone,
 )
-from discovery import ESTIMATED_BYTES, SEASON_ESTIMATED_BYTES, catalog_candidates, trending_candidates
+from discovery import ESTIMATED_BYTES, catalog_candidates, radarr_discover_candidates, trending_candidates
 from scoring import ADD_SCORE_THRESHOLD, REMOVE_SCORE_THRESHOLD, ProfileScorer, add_score, canon_for, remove_score
 
 logging.basicConfig(level=logging.INFO)
@@ -210,6 +214,7 @@ async def run_season_cycle(pool: asyncpg.Pool, arr_client: httpx.AsyncClient, ar
         rows = await conn.fetch(
             "SELECT source_item_id, arr_id, data FROM curator_managed_item WHERE item_type = 'series_episode' AND removed_at IS NULL",
         )
+    season_bytes = size_estimate(await get_settings(pool), "series_episode")
     done = []
     for r in rows:
         it = items.get(r["arr_id"] or "")
@@ -225,7 +230,7 @@ async def run_season_cycle(pool: asyncpg.Pool, arr_client: httpx.AsyncClient, ar
             )
         if watched < max(1, it.episode_files - NEXT_SEASON_SLACK):
             continue
-        if headroom < SEASON_ESTIMATED_BYTES:
+        if headroom < season_bytes:
             logger.info("next season wanted but no budget headroom")
             continue
         try:
@@ -235,13 +240,13 @@ async def run_season_cycle(pool: asyncpg.Pool, arr_client: httpx.AsyncClient, ar
             continue
         if season is None:
             continue
-        headroom -= SEASON_ESTIMATED_BYTES
+        headroom -= season_bytes
         data = get_vault().open_json(r["data"], P_CURATOR) or {} if r["data"] else {}
         label = _label(data, "series_episode", r["source_item_id"])
         async with pool.acquire() as conn:
             await conn.execute(
                 "UPDATE curator_managed_item SET seasons_monitored = $2, estimated_bytes = estimated_bytes + $3 WHERE source_item_id = $1 AND item_type = 'series_episode' AND removed_at IS NULL",
-                r["source_item_id"], season, SEASON_ESTIMATED_BYTES,
+                r["source_item_id"], season, season_bytes,
             )
         await log_activity(pool, "season_added", "series_episode", r["source_item_id"], {**data, "season": season})
         await tell_admin(pool, "season_added", f"{label}: season {season}", "The household is nearly through what's there, so the next season is on its way.",
@@ -265,12 +270,18 @@ async def _arr_id_for(tmdb: TMDBClient | None, arr_item_type: str, real_canon: s
     return str(details["tvdb_id"]) if details and details.get("tvdb_id") else None
 
 
-async def run_add_cycle(pool, qdrant, embedder, arr_client, arr_config, tmdb, active_users: list[str]) -> list[dict]:
+async def run_add_cycle(pool, qdrant, embedder, arr_client, arr_config, tmdb, active_users: list[str], external_http=None) -> list[dict]:
+    """external_http: the VPN client for Trakt (None: skipped). arr_client is local (Radarr/Sonarr)."""
     budget = await get_budget_bytes(pool)
     usage = await get_current_quota_usage_bytes(pool)
     headroom = budget - usage
     if headroom <= 0:
         logger.info("no storage headroom (%d/%d bytes used), skipping add cycle", usage, budget)
+        return []
+    settings = await get_settings(pool)
+    left = adds_left_today(settings, await get_household_adds_today(pool))
+    if left == 0:
+        logger.info("household daily title limit reached (%s), skipping add cycle", settings["daily_titles"])
         return []
     scorer = await ProfileScorer.load(pool, qdrant, active_users)
     if not scorer.profiles:
@@ -287,7 +298,12 @@ async def run_add_cycle(pool, qdrant, embedder, arr_client, arr_config, tmdb, ac
             free = await free_bytes(arr_client, arr_config, item_type) if arr_client is not None and arr_config is not None else None
             cands = catalog_candidates(qdrant, item_type)
             have = {c.key for c in cands}
-            cands += [c for c in await trending_candidates(tmdb, ext_client, TRAKT_CLIENT_ID, embedder, item_type) if c.key not in have]
+            if item_type == "movie":
+                for c in await radarr_discover_candidates(arr_client, arr_config, embedder):
+                    if c.key not in have:
+                        cands.append(c)
+                        have.add(c.key)
+            cands += [c for c in await trending_candidates(tmdb, external_http, TRAKT_CLIENT_ID, embedder, item_type) if c.key not in have]
             cands = [c for c in cands if c.key not in skip]
             if not cands:
                 continue
@@ -296,7 +312,9 @@ async def run_add_cycle(pool, qdrant, embedder, arr_client, arr_config, tmdb, ac
             for score, c in ranked:
                 if score < ADD_SCORE_THRESHOLD:
                     break  # sorted descending, nothing further qualifies
-                estimated_bytes = ESTIMATED_BYTES.get(item_type, 2 * 1024**3)
+                if left is not None and len(added) >= left:
+                    return added  # the household's titles for today are used up
+                estimated_bytes = size_estimate(settings, item_type)
                 if estimated_bytes > headroom:
                     continue
                 if free is not None and free - estimated_bytes < MIN_FREE_BYTES:
@@ -405,7 +423,7 @@ async def save_status(pool: asyncpg.Pool, status: dict, cycle: bool) -> None:
         )
 
 
-async def run_slow_cycle(pool, qdrant, embedder, arr_client, arr_config, tmdb) -> dict:
+async def run_slow_cycle(pool, qdrant, embedder, arr_client, arr_config, tmdb, external_http=None) -> dict:
     status: dict = {"at": datetime.now(timezone.utc).isoformat(), "errors": []}
     settings = await get_settings(pool)
     try:
@@ -420,11 +438,12 @@ async def run_slow_cycle(pool, qdrant, embedder, arr_client, arr_config, tmdb) -
         if active_users:
             headroom = await get_budget_bytes(pool) - await get_current_quota_usage_bytes(pool)
             status["seasons"] = await run_season_cycle(pool, arr_client, arr_config, headroom)
-            status["added"] = len(await run_add_cycle(pool, qdrant, embedder, arr_client, arr_config, tmdb, active_users))
+            status["added"] = len(await run_add_cycle(pool, qdrant, embedder, arr_client, arr_config, tmdb, active_users, external_http))
             status["soon_gone"] = len(await run_remove_cycle(pool, qdrant, active_users))
         else:
             logger.info("no active users yet, skipping add/remove cycle")
     status["paused"] = settings["paused"]
+    status["limits"] = {k: settings[k] for k in ("daily_titles", "movie_gb", "season_gb")}  # effective, .env defaults included
     status["budget_bytes"] = await get_budget_bytes(pool)
     status["usage_bytes"] = await get_current_quota_usage_bytes(pool)
     status["free_bytes"] = {t: await free_bytes(arr_client, arr_config, t) for t in ITEM_TYPES if arr_config.enabled(t)}
@@ -439,8 +458,11 @@ async def main() -> None:
     last_slow = float("-inf")
     logger.info("curator started (radarr=%s, sonarr=%s)", arr_config.enabled("movie"), arr_config.enabled("series_episode"))
 
-    async with httpx.AsyncClient(timeout=15.0) as arr_client, httpx.AsyncClient(timeout=20.0) as tmdb_http:
-        tmdb = TMDBClient(TMDB_API_KEY, tmdb_http) if TMDB_API_KEY else None
+    # Radarr/Sonarr are on the home network: a plain client. TMDB and Trakt are the internet:
+    # only through the VPN proxy, and not at all without it (muse_taste.external_http).
+    external_http = external_client(20.0, "TMDB and Trakt")
+    tmdb = TMDBClient(TMDB_API_KEY, external_http, cache=TMDBCache(pool)) if TMDB_API_KEY and external_http is not None else None
+    async with httpx.AsyncClient(timeout=15.0) as arr_client:
         while True:
             start = time.monotonic()
             try:
@@ -449,7 +471,7 @@ async def main() -> None:
                 async with pool.acquire() as conn:
                     requested = await conn.fetchval("SELECT run_requested_at IS NOT NULL FROM curator_setting WHERE id")
                 if requested or start - last_slow >= ADD_REMOVE_CYCLE_INTERVAL_SECONDS:
-                    status = await run_slow_cycle(pool, qdrant, embedder, arr_client, arr_config, tmdb)
+                    status = await run_slow_cycle(pool, qdrant, embedder, arr_client, arr_config, tmdb, external_http)
                     await save_status(pool, status, cycle=True)
                     last_slow = start
             except Exception:

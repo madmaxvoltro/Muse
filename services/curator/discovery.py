@@ -58,9 +58,49 @@ def _cand(key: str, vec: np.ndarray, pl: dict) -> CandidateInput:
                           payload={"title": pl.get("title"), "year": pl.get("year"), "collection_id": pl.get("collection_id"), "real_key": pl.get("real_key")})
 
 
-async def trending_candidates(tmdb: TMDBClient | None, http: httpx.AsyncClient, trakt_client_id: str | None, embedder, arr_item_type: str) -> list[CandidateInput]:
-    kind = "movie" if arr_item_type == "movie" else "tv"
+def _candidates(kind: str, raw: dict[int, dict], embedder) -> list[CandidateInput]:
+    """Public title records -> embedded, tagged candidates for the scorer."""
+    if not raw:
+        return []
     item_type = "movie" if kind == "movie" else "series"
+    fields = [merged_fields(item_type, {"title": r["title"], "year": r.get("year"), "genres": r.get("genres") or [], "description": r.get("overview") or ""}) for r in raw.values()]
+    vecs = embedder.embed([build_document(f) for f in fields])
+    return [
+        CandidateInput(key=blind_canon(f"tmdb:{kind}:{r['tmdb_id']}"), vector=v, tags=build_tags(f), vote_average=r.get("vote_average"), vote_count=r.get("vote_count"),
+                       payload={"title": r["title"], "year": r.get("year"), "real_key": f"tmdb:{kind}:{r['tmdb_id']}"})
+        for r, f, v in zip(raw.values(), fields, vecs)
+    ]
+
+
+async def radarr_discover_candidates(arr_client: httpx.AsyncClient | None, arr_config, embedder) -> list[CandidateInput]:
+    """Radarr's Discover list: films like the ones in Radarr, plus trending and popular, from
+    Radarr's own metadata server (TMDB data, no key, and Radarr on the home network asks, not
+    Muse). Only a pool to choose from: the household's taste decides what gets added."""
+    if arr_client is None or arr_config is None or not arr_config.enabled("movie"):
+        return []
+    try:
+        resp = await arr_client.get(f"{arr_config.radarr_url.rstrip('/')}/api/v3/importlist/movie",
+                                    headers={"X-Api-Key": arr_config.radarr_api_key},
+                                    params={"includeRecommendations": "true", "includeTrending": "true", "includePopular": "true"})
+        resp.raise_for_status()
+        listing = resp.json()
+    except (httpx.HTTPError, ValueError):
+        logger.warning("Radarr Discover unavailable")
+        return []
+    raw: dict[int, dict] = {}
+    for m in listing if isinstance(listing, list) else []:
+        tid = m.get("tmdbId")
+        if not tid or m.get("isExisting") or m.get("isExcluded") or not m.get("title"):
+            continue
+        rating = (m.get("ratings") or {}).get("tmdb") or {}
+        raw[int(tid)] = {"tmdb_id": int(tid), "title": m["title"], "year": m.get("year"), "overview": m.get("overview") or "",
+                         "genres": m.get("genres") or [], "vote_average": rating.get("value"), "vote_count": rating.get("votes")}
+    return _candidates("movie", raw, embedder)
+
+
+async def trending_candidates(tmdb: TMDBClient | None, http: httpx.AsyncClient | None, trakt_client_id: str | None, embedder, arr_item_type: str) -> list[CandidateInput]:
+    """TMDB (and Trakt) trending. `http` is the external (VPN) client; None: Trakt is skipped."""
+    kind = "movie" if arr_item_type == "movie" else "tv"
     raw: dict[int, dict] = {}
     if tmdb is not None:
         try:
@@ -68,7 +108,7 @@ async def trending_candidates(tmdb: TMDBClient | None, http: httpx.AsyncClient, 
                 raw[r["tmdb_id"]] = r
         except httpx.HTTPError:
             logger.exception("TMDB trending failed")
-    if trakt_client_id:
+    if trakt_client_id and http is not None:
         try:
             resp = await http.get(f"{TRAKT_BASE}/{'movies' if kind == 'movie' else 'shows'}/trending",
                                   headers={"trakt-api-version": "2", "trakt-api-key": trakt_client_id}, params={"limit": 50})
@@ -80,12 +120,4 @@ async def trending_candidates(tmdb: TMDBClient | None, http: httpx.AsyncClient, 
                     raw[tid] = {"tmdb_id": tid, "title": item.get("title", ""), "year": item.get("year"), "overview": item.get("overview") or "", "genres": []}
         except httpx.HTTPError:
             logger.exception("Trakt fetch failed")
-    if not raw:
-        return []
-    fields = [merged_fields(item_type, {"title": r["title"], "year": r.get("year"), "genres": r.get("genres") or [], "description": r.get("overview") or ""}) for r in raw.values()]
-    vecs = embedder.embed([build_document(f) for f in fields])
-    return [
-        CandidateInput(key=blind_canon(f"tmdb:{kind}:{r['tmdb_id']}"), vector=v, tags=build_tags(f), vote_average=r.get("vote_average"), vote_count=r.get("vote_count"),
-                       payload={"title": r["title"], "year": r.get("year"), "real_key": f"tmdb:{kind}:{r['tmdb_id']}"})
-        for r, f, v in zip(raw.values(), fields, vecs)
-    ]
+    return _candidates(kind, raw, embedder)

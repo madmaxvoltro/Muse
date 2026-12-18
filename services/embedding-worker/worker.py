@@ -21,10 +21,10 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import asyncpg
-import httpx
 from muse_taste import embedder as embedder_mod
 from muse_taste import llm as llm_mod
-from muse_taste.tmdb import TMDBClient
+from muse_taste.external_http import external_client
+from muse_taste.tmdb import TMDBCache, TMDBClient
 from qdrant_client import QdrantClient
 
 import catalog
@@ -136,11 +136,11 @@ async def main() -> None:
     get_vault()  # fail fast without the master key
     qdrant = QdrantClient(url=QDRANT_URL, api_key=secret("MUSE_QDRANT_API_KEY") or None)
     pool = await asyncpg.create_pool(dsn=database_url(), min_size=1, max_size=5, init=json_codecs)
-    http = httpx.AsyncClient(timeout=20.0)
     credential = secret("TMDB_API_KEY") or secret("TMDB_READ_TOKEN")
-    tmdb = TMDBClient(credential, http, language=TMDB_LANGUAGE) if credential else None
+    http = external_client(20.0, "TMDB enrichment") if credential else None  # internet: through the VPN proxy only
+    tmdb = TMDBClient(credential, http, language=TMDB_LANGUAGE, cache=TMDBCache(pool)) if credential and http is not None else None
     if tmdb is None:
-        logger.info("TMDB enrichment off (set TMDB_API_KEY): content understanding uses library metadata only")
+        logger.info("TMDB enrichment off (needs TMDB_API_KEY and the VPN proxy): content understanding uses library metadata only")
     worker = Worker(pool, qdrant, embedder, llm, tmdb)
     await worker.prepare()
     logger.info("embedding worker started: model=%s dim=%d interval=%ds", embedder.name, embedder.dim, RUN_INTERVAL_SECONDS)

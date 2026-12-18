@@ -199,3 +199,65 @@ def test_protection_rules():
     assert why([ev("d", "favorited", 300), ev("d", "unfavorited", 200)], NOW) is None
     assert why([ev("d", "rated", 300, weight=2.0)], NOW) == "loved"
     assert why([ev("d", "rated", 300, weight=2.0), ev("d", "rated", 100, weight=-1.0)], NOW) is None
+
+
+class AnimeArr(FakeArr):
+    """Adds an anime profile and folder, a fast-lane tag, and anime titles to look up."""
+
+    def __init__(self):
+        super().__init__()
+        self.tags.append({"id": 9, "label": "fast"})
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        p = request.url.path
+        if p == "/api/v3/qualityprofile":
+            return httpx.Response(200, json=[{"id": 6, "name": "HD-1080p"}, {"id": 8, "name": "Remux 2160p (Combined)"},
+                                             {"id": 9, "name": "[Anime] Remux-1080p"}])
+        if p == "/api/v3/rootfolder":
+            return httpx.Response(200, json=[{"id": 1, "path": "/data/movies", "freeSpace": 400 * 1024**3},
+                                             {"id": 2, "path": "/data/anime-films", "freeSpace": 400 * 1024**3},
+                                             {"id": 3, "path": "/data/Anime", "freeSpace": 400 * 1024**3}])
+        if p == "/api/v3/movie/lookup/tmdb":
+            tmdb = int(request.url.params["tmdbId"])
+            anime = {"genres": ["Animation", "Fantasy"], "originalLanguage": {"id": 8, "name": "Japanese"}}
+            cartoon = {"genres": ["Animation", "Family"], "originalLanguage": {"id": 1, "name": "English"}}
+            return httpx.Response(200, json={"tmdbId": tmdb, "title": "Found", "year": 2020, "images": [], "tags": [9],
+                                             **(anime if tmdb == 129 else cartoon)})
+        if p == "/api/v3/series/lookup":
+            return httpx.Response(200, json=[{"tvdbId": 88, "title": "Some Anime", "year": 2021, "genres": ["Anime", "Action"],
+                                              "seriesType": "standard", "seasons": [{"seasonNumber": 1, "monitored": True}]}])
+        return super().handler(request)
+
+
+def anime_config() -> ArrConfig:
+    return ArrConfig(radarr_url="http://radarr:7878", radarr_api_key="rk", sonarr_url="http://sonarr:8989", sonarr_api_key="sk",
+                     radarr_quality_profile_name="Remux 2160p (Combined)", radarr_root_folder="/data/movies",
+                     radarr_anime_quality_profile_name="[Anime] Remux-1080p", radarr_anime_root_folder="/data/anime-films",
+                     sonarr_quality_profile_name="HD-1080p", sonarr_anime_quality_profile_name="[Anime] Remux-1080p",
+                     sonarr_anime_root_folder="/data/Anime")
+
+
+def test_anime_goes_to_its_own_profile_and_folder_and_never_the_fast_lane():
+    fake = AnimeArr()
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(fake.handler)) as c:
+            cfg = anime_config()
+            await arr_client.add_wanted(c, cfg, "movie", "129")  # Japanese animation
+            await arr_client.add_wanted(c, cfg, "movie", "862")  # a western cartoon is not anime
+            await arr_client.add_wanted(c, cfg, "series_episode", "88")
+
+    asyncio.run(go())
+    (_, anime_film), (_, cartoon), (_, anime_series) = fake.posts
+    assert anime_film["qualityProfileId"] == 9 and anime_film["rootFolderPath"] == "/data/anime-films"
+    assert cartoon["qualityProfileId"] == 8 and cartoon["rootFolderPath"] == "/data/movies"
+    assert anime_series["qualityProfileId"] == 9 and anime_series["rootFolderPath"] == "/data/Anime" and anime_series["seriesType"] == "anime"
+    for body in (anime_film, cartoon, anime_series):
+        assert 9 not in body["tags"]  # the lookup carried the fast tag over; the curator drops it
+
+
+def test_curator_refuses_the_fast_lane_tag():
+    import pytest
+
+    with pytest.raises(ValueError):
+        ArrConfig(radarr_url="", radarr_api_key="", sonarr_url="", sonarr_api_key="", tag="fast")

@@ -88,13 +88,49 @@ async def get_downloads_today(pool: asyncpg.Pool, user_id: str) -> int:
     return count
 
 
+def _env_int(name: str) -> int | None:
+    v = os.environ.get(name, "").strip()
+    return int(v) if v else None
+
+
+DEFAULT_DAILY_TITLES = _env_int("MUSE_CURATOR_DAILY_TITLES")  # household-wide adds per 24h; None: no household limit
+DEFAULT_MOVIE_GB = _env_int("MUSE_CURATOR_MOVIE_GB") or 6  # assumed size of a film until Radarr reports it
+DEFAULT_SEASON_GB = _env_int("MUSE_CURATOR_SEASON_GB") or 12  # assumed size of a season until Sonarr reports it
+
+
 async def get_settings(pool: asyncpg.Pool) -> dict:
+    """The household switches: admin-set values in curator_setting win over the .env defaults."""
     async with pool.acquire() as conn:
         try:
-            row = await conn.fetchrow("SELECT paused, budget_gb FROM curator_setting WHERE id")
+            row = await conn.fetchrow("SELECT * FROM curator_setting WHERE id")
         except asyncpg.UndefinedTableError:
             row = None
-    return {"paused": bool(row and row["paused"]), "budget_gb": (row["budget_gb"] if row and row["budget_gb"] else DEFAULT_BUDGET_GB)}
+    row = dict(row) if row else {}
+    daily = row.get("daily_titles")
+    return {
+        "paused": bool(row.get("paused")),
+        "budget_gb": row.get("budget_gb") or DEFAULT_BUDGET_GB,
+        "daily_titles": daily if daily is not None else DEFAULT_DAILY_TITLES,
+        "movie_gb": row.get("movie_gb") or DEFAULT_MOVIE_GB,
+        "season_gb": row.get("season_gb") or DEFAULT_SEASON_GB,
+    }
+
+
+def estimated_bytes(settings: dict, item_type: str) -> int:
+    """What the curator assumes a title costs until Radarr/Sonarr report its real size."""
+    return int(settings["movie_gb" if item_type == "movie" else "season_gb"]) * GB
+
+
+async def get_household_adds_today(pool: asyncpg.Pool) -> int:
+    """Titles the curator added for anyone in the last 24 hours (adopted titles don't count)."""
+    async with pool.acquire() as conn:
+        return int(await conn.fetchval("SELECT count(*) FROM curator_download_log WHERE downloaded_at > now() - interval '24 hours'"))
+
+
+def adds_left_today(settings: dict, added_today: int) -> int | None:
+    """None: no household limit; otherwise how many more titles the curator may add now."""
+    limit = settings.get("daily_titles")
+    return None if limit is None else max(int(limit) - added_today, 0)
 
 
 async def get_budget_bytes(pool: asyncpg.Pool) -> int:
