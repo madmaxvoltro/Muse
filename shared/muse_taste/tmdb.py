@@ -39,8 +39,8 @@ def cache_max_age(path: str) -> float | None:
     """Seconds a cached response stays fresh; None: never refreshed."""
     if path.startswith(_LIST_PREFIXES):
         return LIST_CACHE_HOURS * 3600
-    if path.startswith("/genre/"):
-        return 30 * 86400
+    if path.startswith(("/genre/", "/collection/")):
+        return 30 * 86400  # genre names; a franchise's parts (new sequels appear)
     return TITLE_CACHE_DAYS * 86400 if TITLE_CACHE_DAYS > 0 else None
 
 
@@ -244,6 +244,16 @@ class TMDBClient:
         if not d:
             return None
         return parse_details(kind, d, await self.genre_names(kind))
+
+    async def collection_parts(self, collection_id: int) -> list[dict]:
+        """A film franchise's parts in release order: [{tmdb_id, title, year, release_date, vote_count}]."""
+        d = await self._get(f"/collection/{collection_id}") or {}
+        parts = [
+            {"tmdb_id": p.get("id"), "title": p.get("title") or "", "year": _year(p.get("release_date")),
+             "release_date": p.get("release_date") or "", "vote_count": p.get("vote_count") or 0}
+            for p in d.get("parts") or [] if p.get("id")
+        ]
+        return sorted(parts, key=lambda p: p["release_date"] or "9999")
 
     async def trending(self, kind: str, window: str = "week", pages: int = 2) -> list[dict]:
         out: list[dict] = []

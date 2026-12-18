@@ -58,6 +58,9 @@ from budget import (
     save_from_soon_gone,
 )
 from discovery import ESTIMATED_BYTES, catalog_candidates, radarr_discover_candidates, trending_candidates
+from muse_taste.ranking import CandidateInput
+from muse_taste.store import blind_canon
+from selection import as_candidate, collection_of, next_part, owned_keys, released
 from scoring import ADD_SCORE_THRESHOLD, REMOVE_SCORE_THRESHOLD, ProfileScorer, add_score, canon_for, remove_score
 
 logging.basicConfig(level=logging.INFO)
@@ -289,77 +292,106 @@ async def run_add_cycle(pool, qdrant, embedder, arr_client, arr_config, tmdb, ac
         return []
     async with pool.acquire() as conn:
         managed = {canon_for(r["item_type"], r["source_item_id"]) for r in await conn.fetch("SELECT item_type, source_item_id FROM curator_managed_item")}
-    skip = managed | scorer.seen_by_anyone()
+    seen = scorer.seen_by_anyone()
+    owned = await owned_keys(qdrant, arr_client, arr_config)
+    skip = managed | seen | owned
+
+    # One list for films and series, best first: every source, minus what the household has
+    # and what isn't out yet; taste decides the order.
+    entries: list[tuple[float, str, CandidateInput, dict]] = []
+    for item_type in ITEM_TYPES:
+        if arr_config is not None and not arr_config.enabled(item_type):
+            continue
+        cands = catalog_candidates(qdrant, item_type)
+        have = {c.key for c in cands}
+        if item_type == "movie":
+            for c in await radarr_discover_candidates(arr_client, arr_config, embedder):
+                if c.key not in have:
+                    cands.append(c)
+                    have.add(c.key)
+        cands += [c for c in await trending_candidates(tmdb, external_http, TRAKT_CLIENT_ID, embedder, item_type) if c.key not in have]
+        cands = [c for c in cands if c.key not in skip and released(c)]
+        if not cands:
+            continue
+        per_item = scorer.score(cands)
+        entries += [(add_score(per_item[c.key]), item_type, c, per_item[c.key]) for c in cands]
+    entries.sort(key=lambda t: -t[0])
+
     added: list[dict] = []
-    async with httpx.AsyncClient(timeout=15.0) as ext_client:
-        for item_type in ITEM_TYPES:
-            if arr_config is not None and not arr_config.enabled(item_type):
-                continue
-            free = await free_bytes(arr_client, arr_config, item_type) if arr_client is not None and arr_config is not None else None
-            cands = catalog_candidates(qdrant, item_type)
-            have = {c.key for c in cands}
+    free_by_type: dict[str, int | None] = {}
+    collections_done: set[int] = set()
+    async with httpx.AsyncClient(timeout=15.0) as arr_http:
+        for score, item_type, c, scored in entries:
+            if score < ADD_SCORE_THRESHOLD:
+                break  # sorted descending, nothing further qualifies
+            if left is not None and len(added) >= left:
+                break  # the household's titles for today are used up
+            if headroom <= 0:
+                break
+            # A franchise starts at its first part and goes one part at a time.
             if item_type == "movie":
-                for c in await radarr_discover_candidates(arr_client, arr_config, embedder):
-                    if c.key not in have:
-                        cands.append(c)
-                        have.add(c.key)
-            cands += [c for c in await trending_candidates(tmdb, external_http, TRAKT_CLIENT_ID, embedder, item_type) if c.key not in have]
-            cands = [c for c in cands if c.key not in skip]
-            if not cands:
+                coll = await collection_of(tmdb, c) if tmdb is not None else None
+                if coll is not None:
+                    if coll in collections_done:
+                        continue
+                    collections_done.add(coll)
+                    part = next_part(await tmdb.collection_parts(coll), owned, seen, managed)
+                    if part is None:
+                        continue  # an earlier part is waiting to be watched
+                    if blind_canon(f"tmdb:movie:{part['tmdb_id']}") != c.key:
+                        c = as_candidate(part, c, coll)
+            estimated_bytes = size_estimate(settings, item_type)
+            if estimated_bytes > headroom:
                 continue
-            per_item = scorer.score(cands)
-            ranked = sorted(((add_score(per_item[c.key]), c) for c in cands), key=lambda t: -t[0])
-            for score, c in ranked:
-                if score < ADD_SCORE_THRESHOLD:
-                    break  # sorted descending, nothing further qualifies
-                if left is not None and len(added) >= left:
-                    return added  # the household's titles for today are used up
-                estimated_bytes = size_estimate(settings, item_type)
-                if estimated_bytes > headroom:
-                    continue
-                if free is not None and free - estimated_bytes < MIN_FREE_BYTES:
-                    logger.info("disk nearly full, not adding more %s", item_type)
-                    await tell_admin(pool, "disk_low", "Disk nearly full",
-                                     f"Muse stopped adding {KIND_WORD[item_type]}s: {free / 1024**3:.0f} GB free, it keeps at least {MIN_FREE_BYTES / 1024**3:.0f} GB.",
-                                     severity="warning", key=f"curator:disk_low:{item_type}:{datetime.now(timezone.utc):%Y-%m-%d}")
-                    break
-                # The profile whose taste drove the score highest pays from its daily cap.
-                driving_user = max(per_item[c.key].items(), key=lambda kv: kv[1].score)[0]
-                cap = await get_dynamic_daily_cap(pool, driving_user)
-                if await get_downloads_today(pool, driving_user) >= cap:
-                    continue
-                real = c.payload.get("real_key")
-                arr_lookup_id = await _arr_id_for(tmdb, item_type, real)
-                if arr_lookup_id is None:
-                    logger.info("no arr lookup id for a candidate, skipping")
-                    continue
-                # logs are files too: an id, never a title or a person
-                logger.info("adding %s %s (score=%.3f)", item_type, real, score)
-                try:
-                    arr_id = await add_wanted(ext_client, arr_config, item_type, arr_lookup_id)
-                except (httpx.HTTPError, RuntimeError):
-                    logger.exception("failed to add %s %s via arr, skipping", item_type, real)
-                    continue
-                tmdb_id = real.rsplit(":", 1)[1]
-                reasons = [str(t) for t in (per_item[c.key][driving_user].top_tags or [])][:3]
-                data = {"title": c.payload.get("title"), "year": c.payload.get("year"), "score": round(float(score), 3), "reasons": reasons,
-                        "people": len([s for s in per_item[c.key].values() if s.score >= ADD_SCORE_THRESHOLD])}
-                # managed items are tracked by TMDB id (what canon keys and enrichment speak)
-                await record_download(pool, driving_user, tmdb_id, item_type, estimated_bytes, arr_id, data=data,
-                                      seasons_monitored=1 if item_type != "movie" else None)
-                label = _label(data, item_type, tmdb_id)
-                await log_activity(pool, "added", item_type, tmdb_id, data)
-                body = "Added because the household would like it" + (f" ({', '.join(reasons)})." if reasons else ".")
-                if item_type != "movie":
-                    body += " Season 1 first; the next one follows when you're watching."
-                await tell_admin(pool, "added", f"{label} added", body, item_type=item_type, tmdb_id=tmdb_id,
-                                 actions=["keep", "remove_now"], key=f"curator:added:{item_type}:{tmdb_id}:{arr_id}")
-                added.append({"canon_key": c.key, "score": score, "user": driving_user})
-                headroom -= estimated_bytes
-                if free is not None:
-                    free -= estimated_bytes
-                if headroom <= 0:
-                    break
+            if item_type not in free_by_type:
+                free_by_type[item_type] = await free_bytes(arr_client, arr_config, item_type) if arr_client is not None and arr_config is not None else None
+            free = free_by_type[item_type]
+            if free is not None and free - estimated_bytes < MIN_FREE_BYTES:
+                logger.info("disk nearly full, not adding more %s", item_type)
+                await tell_admin(pool, "disk_low", "Disk nearly full",
+                                 f"Muse stopped adding {KIND_WORD[item_type]}s: {free / 1024**3:.0f} GB free, it keeps at least {MIN_FREE_BYTES / 1024**3:.0f} GB.",
+                                 severity="warning", key=f"curator:disk_low:{item_type}:{datetime.now(timezone.utc):%Y-%m-%d}")
+                continue
+            # The profile whose taste drove the score highest pays from its daily cap.
+            driving_user = max(scored.items(), key=lambda kv: kv[1].score)[0]
+            cap = await get_dynamic_daily_cap(pool, driving_user)
+            if await get_downloads_today(pool, driving_user) >= cap:
+                continue
+            real = c.payload.get("real_key")
+            arr_lookup_id = await _arr_id_for(tmdb, item_type, real)
+            if arr_lookup_id is None:
+                logger.info("no arr lookup id for a candidate, skipping")
+                continue
+            # logs are files too: an id, never a title or a person
+            logger.info("adding %s %s (score=%.3f)", item_type, real, score)
+            try:
+                arr_id = await add_wanted(arr_http, arr_config, item_type, arr_lookup_id)
+            except (httpx.HTTPError, RuntimeError):
+                logger.exception("failed to add %s %s via arr, skipping", item_type, real)
+                continue
+            tmdb_id = real.rsplit(":", 1)[1]
+            reasons = [str(t) for t in (scored[driving_user].top_tags or [])][:3]
+            data = {"title": c.payload.get("title"), "year": c.payload.get("year"), "score": round(float(score), 3), "reasons": reasons,
+                    "people": len([v for v in scored.values() if v.score >= ADD_SCORE_THRESHOLD])}
+            if c.payload.get("drawn_by"):
+                data["first_of"] = c.payload["drawn_by"]  # added as the start of the franchise that title belongs to
+            # managed items are tracked by TMDB id (what canon keys and enrichment speak)
+            await record_download(pool, driving_user, tmdb_id, item_type, estimated_bytes, arr_id, data=data,
+                                  seasons_monitored=1 if item_type != "movie" else None)
+            label = _label(data, item_type, tmdb_id)
+            await log_activity(pool, "added", item_type, tmdb_id, data)
+            body = "Added because the household would like it" + (f" ({', '.join(reasons)})." if reasons else ".")
+            if data.get("first_of"):
+                body += f" It's where {data['first_of']} starts, so it comes first."
+            if item_type != "movie":
+                body += " Season 1 first; the next one follows when you're watching."
+            await tell_admin(pool, "added", f"{label} added", body, item_type=item_type, tmdb_id=tmdb_id,
+                             actions=["keep", "remove_now"], key=f"curator:added:{item_type}:{tmdb_id}:{arr_id}")
+            added.append({"canon_key": c.key, "score": score, "user": driving_user})
+            skip.add(c.key)
+            headroom -= estimated_bytes
+            if free is not None:
+                free_by_type[item_type] = free - estimated_bytes
     return added
 
 
