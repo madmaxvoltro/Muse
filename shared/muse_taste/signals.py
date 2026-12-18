@@ -25,7 +25,7 @@ from __future__ import annotations
 import math
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
 # --- tunables (env-overridable through muse_taste.config in the services) -----------------
@@ -70,6 +70,13 @@ class ItemSignal:
     in_progress: bool = False
     abandoned: bool = False  # inferred, and nobody told us why yet
     intent: float = 0.0  # watchlist/request/trailer: want-to-watch, not yet watched
+    # What was observed, kept even when an explicit judgement wins, so belief.calibrate_implicit
+    # can learn what "finished it" means for this person (consumption is not enjoyment).
+    completed: bool = False
+    rated: bool = False
+    # Found through a Muse recommendation (consumed soon after being shown) rather than sought
+    # out: weaker evidence of taste, because exposure itself creates liking (see mark_provenance).
+    recommended: bool = False
     sources: set[str] = field(default_factory=set)
     evidence: list[str] = field(default_factory=list)  # human-readable, for the profile page
 
@@ -221,6 +228,9 @@ def _aggregate_item(key: str, evs: list[SignalEvent], now: datetime) -> ItemSign
         elif a in INTENT_ACTIONS:
             intent = max(intent, INTENT_ACTIONS[a])
 
+    sig.completed = bool(completions_days or completed_eps or max_progress >= COMPLETE_PROGRESS)
+    sig.rated = rating is not None
+
     # ---- explicit judgements win ----------------------------------------------------------
     if rating is not None:
         sig.preference = RATING_PREF[rating]
@@ -264,6 +274,7 @@ def _aggregate_item(key: str, evs: list[SignalEvent], now: datetime) -> ItemSign
     if reason == "watched_elsewhere":
         completions_days.add("elsewhere")
         max_progress = 100.0
+        sig.completed = True
 
     if is_series and (started_eps or completed_eps or completions_days):
         n_done = len(completed_eps) or len(completions_days)
@@ -406,3 +417,47 @@ def feedback_overrides(events: Iterable[SignalEvent]) -> tuple[set[str], dict[st
             elif resp in ("restore", "neutral"):
                 tags.pop(str(e.metadata["tag"]), None)
     return {k for k, v in muted.items() if v}, tags
+
+
+PROVENANCE_WINDOW_DAYS = 3.0
+_CONSUMPTION = ("played", "completed")
+
+
+# Implicit evidence on titles found through Muse (mark_provenance): confidence (and, if
+# RECOMMENDED_SHRINK_PREFERENCE, preference) x RECOMMENDED_CONFIDENCE. Set from EXPERIMENTS.md part 2.
+RECOMMENDED_CONFIDENCE = 0.5  # tuned among 0.25 / 0.5; neutral when finishing is unbiased, helps when people over-finish suggestions
+RECOMMENDED_SHRINK_PREFERENCE = True  # confidence alone has no effect on ranking (scores use preference x decay)
+
+
+def mark_provenance(signals: dict[str, ItemSignal], events: Iterable[SignalEvent], shown: dict[str, list[datetime]],
+                    window_days: float = PROVENANCE_WINDOW_DAYS, discount: float | None = None, shrink_preference: bool | None = None) -> int:
+    """Marks titles whose *first* consumption came within `window_days` after Muse showed them
+    (impression log) as recommended. Consuming what was suggested is weaker evidence of taste
+    than seeking it out: exposure itself raises liking (Zajonc 1968) and a recommender that
+    counts its own suggestions as revealed taste can manufacture it (Chaney, Stewart &
+    Engelhardt, RecSys 2018). Implicit evidence on marked titles has its confidence scaled by
+    `discount` (default RECOMMENDED_CONFIDENCE); explicit judgements are untouched, since a
+    thumbs-down is equally informative however the title was found. With `shrink_preference`, the
+    implicit preference is scaled too (the point estimate moves toward "no information", as a
+    posterior mean does when an observation's precision falls). Returns how many were marked."""
+    discount = RECOMMENDED_CONFIDENCE if discount is None else discount
+    shrink_preference = RECOMMENDED_SHRINK_PREFERENCE if shrink_preference is None else shrink_preference
+    first: dict[str, datetime] = {}
+    for e in events:
+        if e.action in _CONSUMPTION and (e.key not in first or e.timestamp < first[e.key]):
+            first[e.key] = e.timestamp
+    n = 0
+    for k, t in first.items():
+        sig = signals.get(k)
+        if sig is None:
+            continue
+        for s_at in shown.get(k, ()):
+            if s_at <= t <= s_at + timedelta(days=window_days):
+                sig.recommended = True
+                if not sig.explicit:
+                    sig.confidence *= discount
+                    if shrink_preference:
+                        sig.preference *= discount
+                n += 1
+                break
+    return n

@@ -22,7 +22,7 @@ from muse_taste.learn import label_impression
 from muse_taste.profile import TasteProfile, build_profile, estimate_baseline
 from muse_taste.retrieval import household_support, related_support
 from muse_taste.reconsume import candidates as reconsume_candidates
-from muse_taste.signals import ItemSignal, SignalEvent, aggregate, feedback_overrides, from_rows
+from muse_taste.signals import ItemSignal, SignalEvent, aggregate, feedback_overrides, from_rows, mark_provenance
 from muse_schema.crypto import P_OVERLAY, P_PROFILE, get_vault
 from muse_taste.store import ITEMS_COLLECTION, open_canon_data
 from qdrant_client import QdrantClient
@@ -34,6 +34,7 @@ logger = logging.getLogger("muse.worker.profiles")
 LOOKBACK_DAYS = int(os.environ.get("MUSE_TASTE_LOOKBACK_DAYS", "3650"))
 PINNED_DOMAINS = ("video", "youtube")
 TIMEZONE = os.environ.get("MUSE_TIMEZONE", "UTC")  # for rhythms: "evening" means your evening
+SNAPSHOT_LAG_S = float(os.environ.get("MUSE_INGEST_WATERMARK_LAG_S", "120"))
 
 EVENTS_SQL = """
 SELECT e.source, e.source_item_id, e.item_type, e.action, e.action_weight, e."timestamp", e.progress_pct, e.metadata,
@@ -73,6 +74,7 @@ class DomainStats:
 
     def __init__(self) -> None:
         self._cache: dict[str, tuple[dict[str, int], int, float]] = {}
+        self.centers: dict[str, np.ndarray | None] = {}  # mean catalog vector (belief.py centres its linear kernel on it)
 
     async def get(self, conn: asyncpg.Connection, qdrant: QdrantClient, domain: str) -> tuple[dict[str, int], int, float]:
         if domain not in self._cache:
@@ -86,6 +88,7 @@ class DomainStats:
             sample = await conn.fetch("SELECT canon_key FROM canon_item WHERE domain = $1 AND embedded_hash IS NOT NULL ORDER BY random() LIMIT 800", domain)
             vecs = fetch_vectors(qdrant, [r["canon_key"] for r in sample])
             base = estimate_baseline(np.stack(list(vecs.values()))) if len(vecs) >= 20 else 0.2
+            self.centers[domain] = np.stack(list(vecs.values())).mean(0) if len(vecs) >= 20 else None
             self._cache[domain] = (df, n, base)
         return self._cache[domain]
 
@@ -104,6 +107,17 @@ async def user_signals(conn: asyncpg.Connection, user_id: str, now: datetime) ->
     rows = await conn.fetch(EVENTS_SQL, uuid.UUID(user_id), LOOKBACK_DAYS)
     events = [e for e in to_signal_events(rows) if e.source not in set(overlay["disabled_sources"])]
     sig = aggregate(events, now=now, source_weights=overlay["source_weights"])
+    # Provenance: which titles were found through Muse (signals.mark_provenance). Marks them so
+    # the question queue can ask "good pick?", and scales their implicit evidence by
+    # signals.RECOMMENDED_CONFIDENCE.
+    shown: dict[str, list[datetime]] = defaultdict(list)
+    for r in await conn.fetch(
+        "SELECT canon_key, shown_at FROM impression WHERE user_id = $1 AND shown_at > now() - make_interval(days => $2::int)",
+        uuid.UUID(user_id), LOOKBACK_DAYS,
+    ):
+        shown[r["canon_key"]].append(r["shown_at"])
+    if shown:
+        mark_provenance(sig, events, shown)
     return sig, overlay, events
 
 
@@ -142,6 +156,12 @@ async def recompute_users(
     overlays: dict[str, dict] = {}
     all_events: dict[str, list[SignalEvent]] = {}
     async with pool.acquire() as conn:
+        # The profile reflects events ingested up to (about) this moment; the API folds in
+        # everything after `computed_at` (engine.apply_recent). Stamping the write time instead
+        # would hide events that arrive while this cycle runs (LLM labelling can take minutes),
+        # including a thumbs-down, until the next cycle (ENGINEERING_AUDIT.md, E2). The lag
+        # covers transactions still in flight; apply_recent is idempotent over the overlap.
+        snapshot = await conn.fetchval("SELECT now() - make_interval(secs => $1::double precision)", SNAPSHOT_LAG_S)
         everyone = [str(r["user_id"]) for r in await conn.fetch("SELECT DISTINCT user_id FROM event WHERE action <> 'cataloged'")]
         for uid in set(everyone) | user_ids:
             all_signals[uid], overlays[uid], all_events[uid] = await user_signals(conn, uid, now)
@@ -182,7 +202,7 @@ async def recompute_users(
             devents = [e for e in all_events.get(uid, []) if domain_of(e.item_type) == domain]
             muted, tag_overrides = feedback_overrides(devents)  # your corrections to Muse's reasons
             prof = build_profile(uid, domain, dsig, vectors, tags, tag_df, max(n_catalog, 1), baseline=baseline, now=now, pinned=pinned,
-                                 model=model_name, muted=muted, tag_overrides=tag_overrides)
+                                 model=model_name, muted=muted, tag_overrides=tag_overrides, center=stats.centers.get(domain))
             prof.reconsume = reconsume_candidates(domain, dsig, devents, now=now)  # worth watching / hearing again
 
             top = [(a.key, a.weight, titles.get(a.key, "")) for a in prof.anchors if a.weight > 0][:30]
@@ -212,12 +232,13 @@ async def recompute_users(
             async with pool.acquire() as conn:
                 await conn.execute(
                     """
-                    INSERT INTO taste_profile (user_id, domain, profile, computed_at) VALUES ($1, $2, $3::jsonb, now())
-                    ON CONFLICT (user_id, domain) DO UPDATE SET profile = EXCLUDED.profile, computed_at = now()
+                    INSERT INTO taste_profile (user_id, domain, profile, computed_at) VALUES ($1, $2, $3::jsonb, $4)
+                    ON CONFLICT (user_id, domain) DO UPDATE SET profile = EXCLUDED.profile, computed_at = EXCLUDED.computed_at
                     """,
                     uuid.UUID(uid),
                     domain,
                     get_vault().seal_json(prof.to_json(), P_PROFILE),
+                    snapshot,
                 )
             count += 1
             # Optional question queue: never let it affect profiles (see questions_producer).

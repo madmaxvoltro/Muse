@@ -18,6 +18,7 @@ from muse_taste.questions import (
     interest_questions,
     onboarding_question,
     pair_question,
+    pick_questions,
     tag_question_spec,
 )
 from muse_taste.ranking import CandidateInput, score_candidates
@@ -157,6 +158,11 @@ async def produce(pool: asyncpg.Pool, qdrant: QdrantClient, prof: TasteProfile, 
             rows = await conn.fetch("SELECT canon_key, item_type, available, data FROM canon_item WHERE canon_key = ANY($1::text[])", prof.abandoned[:5])
         items = {r["canon_key"]: _item({**open_canon_data(r["data"]), "canon_key": r["canon_key"], "item_type": r["item_type"], "available": r["available"]}) for r in rows}
         specs += abandon_questions(prof, {**titles, **{k: v["title"] for k, v in items.items()}}, items)
+    if getattr(prof, "picks_to_rate", None):
+        async with pool.acquire() as conn:
+            rows = await conn.fetch("SELECT canon_key, item_type, available, data FROM canon_item WHERE canon_key = ANY($1::text[])", prof.picks_to_rate[:3])
+        items = {r["canon_key"]: _item({**open_canon_data(r["data"]), "canon_key": r["canon_key"], "item_type": r["item_type"], "available": r["available"]}) for r in rows}
+        specs += pick_questions(prof, {k: v["title"] for k, v in items.items()}, items)
     cold = prof.total_confidence < COLD_EVIDENCE
     q = onboarding_question(prof.domain, _onboarding_items(qdrant, prof), cold) if cold or len(prof.interests) <= 1 else None
     if q:

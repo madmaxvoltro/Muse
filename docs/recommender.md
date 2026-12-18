@@ -41,6 +41,14 @@ new engine. When there's content sitting *between* two loved genres, a single me
 gets 0.03 against 0.30–0.33 for the multi-interest profile. Synthetic numbers only show the
 mechanisms work. Run the evaluator on your own data to see real numbers (below).
 
+A larger ground-truth benchmark (88 synthetic people of 11 kinds, scored on *true* liking
+rather than consumption: [research/EXPERIMENTS.md](research/EXPERIMENTS.md)) qualifies this:
+without a decoy genre between two loves, a single mean vector over the per-title signals is
+statistically as *accurate* as the full pipeline (nDCG@10 −0.005 [−0.030, +0.018]). What
+interests, calibration and MMR buy is list quality: +0.17 intra-list diversity and more
+serendipity at no accuracy cost. The research notes in [`research/`](research/) cover the full
+audit and what's next.
+
 ## 1. Content understanding
 
 **Canonical identity** (`canon.py`): each title gets the strongest key known (TMDB, then
@@ -129,8 +137,10 @@ recall far more than a single query:
 | quality | best Bayesian-rated titles (cold start, safety net) |
 | stretch | just beyond the edge of your 3 strongest interests (taste evolution, section 7) |
 
-Fused with Reciprocal Rank Fusion (Cormack, Clarke & Büttcher, SIGIR 2009). It needs no
-score calibration between generators, and titles several generators agree on rise.
+The candidate pool is the union of all generators and every candidate is re-scored, so the
+Reciprocal Rank Fusion score (Cormack, Clarke & Büttcher, SIGIR 2009) that is computed has no
+effect on ranking; only the number of generators that found a title survives, as the
+`consensus` feature ([research/ENGINEERING_AUDIT.md](research/ENGINEERING_AUDIT.md), E6).
 
 ## 5. Ranking: explainable score + uncertainty
 
@@ -148,9 +158,17 @@ the per-feature contributions (`explanation`, numeric, as the Jellyfin plugin ex
 human reasons (`reasons`: "Because you like Slow-burn Nordic crime", "Similar to The Killing",
 "Directed by Denis Villeneuve", "Fans of Arrival also liked this").
 
-**Uncertainty** comes from a kernel-weighted count of your judged titles near the candidate
-and whether they agree. Lots of consistent evidence nearby means a confident match. A region
-you've never touched is a guess. `confidence` in the API is this, per candidate.
+**Uncertainty** comes from a Bayesian belief about your preference (`belief.py`): a Gaussian
+process over the embedding space, where each judged title is one observation whose
+reliability is its confidence × time decay (an explicit rating is precise, a half-watched film
+vague, an old judgement less certain but not reversed). Near-duplicate evidence (one
+franchise) counts as one look, not ten. `confidence` in the API is the share of prior
+uncertainty the evidence has resolved, per candidate: **0 in a region you've never touched**
+(the previous kernel-count heuristic reported 0.5 there). Explore slots draw from this
+posterior; in closed-loop simulation that beat the old heuristic on satisfaction, regret and
+recovery after a change of taste ([research/EXPERIMENTS.md](research/EXPERIMENTS.md)). The
+belief's mean is available as a ranking feature (`belief`) but has weight 0: it didn't improve
+ranking on average. `ranking.UNCERTAINTY = "kernel"` restores the old behaviour.
 
 **Position bias.** People scan rows top-down, so a title shown 15th and ignored was probably
 never seen. Impressions are weighted by examination propensity `(1/(1+position))^0.7`: picks
@@ -183,11 +201,27 @@ later, held-out slice of time. Sign constraints keep `negative` and `fatigue` fr
   (DPPs, [Wilhelm et al., CIKM 2018](https://doi.org/10.1145/3269206.3272018), were considered;
   MMR + calibration is simpler and explainable at household scale.)
 - **Franchises**: one entry per TMDB collection, the earliest part you haven't seen.
-- **Exploration**: Thompson sampling (Chapelle & Li, NeurIPS 2011). Each uncertain,
-  still-promising candidate's score is drawn from N(score, σ²), the best draws fill the explore
-  slots (default 12.5%, `explore_ratio` / overlay), interleaved through the row rather than
-  at the end. Draws are seeded per user, surface and day, so rows are stable within a day and
-  rotate between days.
+- **Exploration**: information-directed (Russo & Van Roy, Operations Research 2018;
+  `rerank.EXPLORE_MODE = "ids"`). Before the list is composed, a slot goes to an uncertain
+  candidate when its squared expected regret (the score it displaces minus its own) per unit
+  of information is small. The information is ½·log(1 + σ²/noise²) from the belief's σ,
+  discounted by similarity to what the row already holds, so a near-duplicate of a shown title
+  teaches nothing. The explore dial (`explore_ratio`, default 12.5%) caps the share at twice
+  its value. Slots are interleaved through the row. In a 60-day closed-loop simulation this
+  beat both the previous fixed Thompson share and two fixed Thompson slots, with an explore
+  hit rate of 0.32 vs 0.15; most of the gain comes from *which* titles are explored, not how
+  many ([research/EXPERIMENTS.md](research/EXPERIMENTS.md), part 2). `EXPLORE_MODE = "fixed"`
+  restores Thompson sampling (Chapelle & Li, NeurIPS 2011).
+- **Provenance**: a title watched within 3 days of Muse showing it counts as *found through
+  Muse*. Its implicit evidence (not your ratings) counts half (`signals.RECOMMENDED_CONFIDENCE`),
+  because people persist with what was suggested, and exposure itself raises liking (Zajonc
+  1968; Chaney et al., RecSys 2018). Such titles get a one-tap "Was it a good pick?" question in
+  the queue, the only label that measures satisfaction with a recommendation rather than
+  consumption.
+- **Per-person ranker**: besides the shared weights, `ranker_fit` fits each person's own
+  weights on their impressions, shrunk toward the shared ones (prior precision 32), and
+  stores them sealed (`ranker_model_user`, migration 017). With too few labelled impressions
+  there is no row and the shared weights apply. `MUSE_PERSONAL_RANKER=0` turns it off.
 
 Feedback is immediate: events newer than the stored profile are folded in at request time,
 so a thumbs-down removes and repels similar titles on the very next request.
@@ -379,6 +413,11 @@ docker compose exec embedding-worker python evaluate.py --domain video --k 20
 # (prints aggregate metrics only; nothing personal)
 ```
 
+`evaluate.py` scores against what you *went on to finish or rate*, so it can't tell a
+recommendation you consumed from one you enjoyed, and it can't credit a discovery. For changes to
+the scoring itself, also run the ground-truth benchmark:
+`PYTHONPATH=shared python research/run_experiments.py all`.
+
 Temporal leave-future-out per user (random splits leak the future; see Ji et al., *A
 Critical Study on Data Leakage in Recommender System Offline Evaluation*, TOIS 2023).
 Profiles are rebuilt from history before the cut and scored on what you went on to like.
@@ -400,7 +439,8 @@ recommendations will too, so it's the first place to look.
 | `MUSE_FULL_PROFILE_HOURS` | 24 | full profile refresh (time decay) |
 | `MUSE_RANKER_FIT_HOURS` | 24 | weight re-fit |
 | `MUSE_CURATOR_ADD_SCORE` / `_REMOVE_SCORE` | 0.55 / 0.10 | curator thresholds, in ranker score units; preview candidates with `/recommendations/{user}?include_unavailable=true` |
-| `user_overlay.explore_ratio` | 0.125 | explore share per user |
+| `user_overlay.explore_ratio` | 0.125 | explore dial per user (information-directed: caps explore slots at 2× this share) |
+| `MUSE_PERSONAL_RANKER` | 1 | per-person ranker weights (0 = shared weights only) |
 | `user_overlay.evolution_strength` | 1.0 | taste evolution: 0 off, 1 subtle, 2 strong |
 | `MUSE_TIMEZONE` | UTC | local time for rhythms |
 

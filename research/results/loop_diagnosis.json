@@ -1,0 +1,30 @@
+{
+ "0.0": {
+  "satisfaction": 0.3706471627821966,
+  "satisfaction first 10": 0.5361716035752604,
+  "satisfaction last 10": 0.2398712224484238,
+  "regret": 0.3783702099065813,
+  "regret first 10": 0.27698240737544205,
+  "regret last 10": 0.4592977325484258,
+  "accept rate": 0.9193181818181819,
+  "accepted utility": 0.566862418990114,
+  "liked discoveries": 0.045454545454545456,
+  "turnover": 0.32791164455088767,
+  "recovery (5 rounds after shift)": 0.06231034998563764,
+  "recovery (rounds 31-40)": 0.16605125097181261
+ },
+ "0.8": {
+  "satisfaction": 0.395585117653912,
+  "satisfaction first 10": 0.5554148808724119,
+  "satisfaction last 10": 0.2793160692988947,
+  "regret": 0.3712249815210918,
+  "regret first 10": 0.26001441076773757,
+  "regret last 10": 0.4497577285266107,
+  "accept rate": 0.6215909090909091,
+  "accepted utility": 0.7211834972462356,
+  "liked discoveries": 0.045454545454545456,
+  "turnover": 0.24542784332994125,
+  "recovery (5 rounds after shift)": 0.07143010733307795,
+  "recovery (rounds 31-40)": 0.12219076721787457
+ }
+}

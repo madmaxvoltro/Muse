@@ -69,7 +69,7 @@ def test_rerank_is_calibrated_and_explores():
     vectors, genre_of, _, tags, sig, prof = _setup()
     unseen = [k for k in vectors if k not in sig]
     scored = sorted(_score(prof, vectors, tags, genre_of, unseen), key=lambda s: -s.score)[:200]
-    out = select(scored, prof, limit=20, explore_ratio=0.15, seed=42)
+    out = select(scored, prof, limit=20, explore_ratio=0.15, seed=42, explore_mode="fixed")
     assert len(out) == 20 and len({s.key for s in out}) == 20
     exploit = [s for s in out if not s.explore]
     g = [genre_of[s.key] for s in exploit]
@@ -77,6 +77,18 @@ def test_rerank_is_calibrated_and_explores():
     assert crime >= 5 and anim >= 4, (crime, anim)  # both interests represented
     assert any(s.explore for s in out)
     assert out[-1].explore is False or len([s for s in out if s.explore]) > 1  # interleaved, not all at the end
+
+
+def test_information_directed_rerank_keeps_both_interests():
+    vectors, genre_of, _, tags, sig, prof = _setup()
+    unseen = [k for k in vectors if k not in sig]
+    scored = sorted(_score(prof, vectors, tags, genre_of, unseen), key=lambda s: -s.score)[:200]
+    out = select(scored, prof, limit=20, explore_ratio=0.15, seed=42, explore_mode="ids")
+    assert len(out) == 20 and len({s.key for s in out}) == 20
+    g = [genre_of[s.key] for s in out]
+    assert g.count("crime") >= 5 and g.count("anim") >= 4, g
+    n_x = sum(s.explore for s in out)
+    assert 1 <= n_x <= 6  # capped at twice the explore dial
 
 
 def test_collection_keeps_earliest_unseen_part():

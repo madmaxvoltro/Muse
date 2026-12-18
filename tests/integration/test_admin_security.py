@@ -3,6 +3,7 @@
 import asyncio
 import io
 import json
+import os
 import re
 import sys
 import uuid
@@ -16,6 +17,7 @@ from fixtures import USER_A, FakeTMDB, seed
 sys.path.insert(0, str(ROOT / "services" / "admin"))
 sys.path.insert(0, str(ROOT / "services" / "embedding-worker"))
 
+DB_URL_FOR_ROLES = os.environ.get("MUSE_TEST_DATABASE_URL", "postgresql://postgres@127.0.0.1:5433/muse_test")
 PASSWORDS = {r: f"pw-{r}-{uuid.uuid4().hex[:8]}" for r in ("muse_ingest", "muse_reco", "muse_worker", "muse_curator",
                                                        "muse_vector", "muse_query", "muse_catalog", "muse_audio", "muse_scheduler")}
 
@@ -54,7 +56,9 @@ def test_migrate_roles_and_least_privilege(admin_env):
         from qdrant_client import QdrantClient
 
         def role_dsn(role):
-            return f"postgresql://{role}:{PASSWORDS[role]}@127.0.0.1:5433/{host_dsn.rsplit('/', 1)[1]}"
+            # host and port of the test database, whatever they are (CI uses 5433)
+            hostport = re.sub(r"^postgresql://[^@]*@", "", DB_URL_FOR_ROLES).split("/", 1)[0] or "127.0.0.1:5433"
+            return f"postgresql://{role}:{PASSWORDS[role]}@{hostport}/{host_dsn.rsplit('/', 1)[1]}"
 
         wpool = await asyncpg.create_pool(role_dsn("muse_worker"), min_size=1, max_size=3, init=_json_codecs)
         w = worker_mod.Worker(wpool, QdrantClient(":memory:"), FakeEmbedder(), tmdb=FakeTMDB())

@@ -57,7 +57,7 @@ ROLES: dict[str, list[str]] = {
         "GRANT SELECT ON user_overlay, user_alias TO {r}",  # incognito mode, linked identities
     ],
     "muse_reco": [
-        "GRANT SELECT ON event, item, canon_item, taste_profile, user_overlay, ranker_model, question_log, soon_gone, embedding_worker_state, schema_migrations TO {r}",
+        "GRANT SELECT ON event, item, canon_item, taste_profile, user_overlay, ranker_model, ranker_model_user, question_log, soon_gone, embedding_worker_state, schema_migrations TO {r}",
         "GRANT INSERT ON impression TO {r}",
         "GRANT SELECT ON impression TO {r}",
         "GRANT USAGE ON SEQUENCE impression_id_seq TO {r}",
@@ -71,7 +71,7 @@ ROLES: dict[str, list[str]] = {
     ],
     "muse_worker": [
         "GRANT SELECT ON event, impression, user_overlay TO {r}",
-        "GRANT SELECT, INSERT, UPDATE, DELETE ON item, canon_item, taste_profile, question_log, ranker_model, embedding_worker_state TO {r}",
+        "GRANT SELECT, INSERT, UPDATE, DELETE ON item, canon_item, taste_profile, question_log, ranker_model, ranker_model_user, embedding_worker_state TO {r}",
         "GRANT USAGE ON SEQUENCE ranker_model_id_seq TO {r}",
     ],
     "muse_curator": [

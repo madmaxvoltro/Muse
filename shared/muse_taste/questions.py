@@ -122,6 +122,29 @@ def abandon_questions(profile: TasteProfile, titles: dict[str, str], items: dict
     ]
 
 
+def pick_questions(profile: TasteProfile, titles: dict[str, str], items: dict[str, dict]) -> list[QuestionSpec]:
+    """"Was this a good pick?" for titles watched *because Muse suggested them* and not judged
+    since. The only label that measures satisfaction with a recommendation independently of
+    consumption (docs/research/NEXT_GENERATION_ARCHITECTURE.md, stage 3). Answered with the
+    onboarding body (loved / liked / disliked), so it writes ordinary rated events."""
+    return [
+        QuestionSpec(
+            kind="pick",
+            domain=profile.domain,
+            dedupe_key=f"pick:{k}",
+            priority=0.6,
+            ttl_days=10,
+            reask_days=3650,
+            payload={
+                "prompt": f"Muse suggested {titles.get(k, 'this')}. Was it a good pick?",
+                "answers": ["loved", "liked", "disliked"],
+                "items": [items[k]] if k in items else [{"canon_key": k, "title": titles.get(k)}],
+            },
+        )
+        for k in getattr(profile, "picks_to_rate", [])[:3]
+    ]
+
+
 def onboarding_question(domain: str, items: list[dict], cold: bool) -> QuestionSpec | None:
     if not items:
         return None
@@ -177,6 +200,7 @@ def tag_question_spec(domain: str, tag: str, value: float, examples: list[dict])
 # How to answer, shown with every queue entry so a client (or an LLM over MCP) needs no docs.
 ANSWER_TEMPLATES = {
     "onboarding": {"kind": "onboarding", "loved": ["<canon_key>"], "liked": [], "disliked": []},
+    "pick": {"kind": "onboarding", "loved": [], "liked": ["<canon_key>"], "disliked": []},
     "abandon": {"kind": "abandon", "canon_key": "<canon_key>", "reason": "<one of answers[].reason>"},
     "interest": {"kind": "interest", "response": "<one of answers[].response>"},
     "this_or_that": {"kind": "this_or_that", "a": "<a.canon_key>", "b": "<b.canon_key>", "answer": "a|b|both|neither|skip"},

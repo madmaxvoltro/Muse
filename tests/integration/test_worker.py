@@ -90,3 +90,67 @@ def test_nothing_readable_at_rest(db_dsn):
     assert n_points > 0 and len(text) > 1000
     leaks = [s for s in SECRETS if s.lower() in text.lower()]
     assert not leaks, f"plaintext at rest: {leaks}"
+
+
+def test_watermark_waits_for_late_commits(db_dsn):
+    """ENGINEERING_AUDIT.md E1: `ingested_at` is the start of the inserting transaction, so a
+    batch can commit *after* a newer row was already processed. The old watermark (max
+    ingested_at seen) skipped such rows forever; with the lag they are picked up next cycle."""
+    import catalog
+    from fixtures import insert
+
+    async def go():
+        conn = await asyncpg.connect(db_dsn)
+        await conn.set_type_codec("jsonb", encoder=__import__("json").dumps, decoder=__import__("json").loads, schema="pg_catalog")
+        since = await conn.fetchval("SELECT now() - interval '1 hour'")
+        old_lag = catalog.WATERMARK_LAG_S
+        try:
+            catalog.WATERMARK_LAG_S = 60.0
+            await insert(conn, USER_A, "jellyfin", "fresh", "movie", "cataloged", 1, md={"title": "Fresh"})
+            _, wm = await catalog.sync_items(conn, since)
+            fresh_now = await conn.fetchval("SELECT count(*) FROM item WHERE source = 'jellyfin'")
+            # a transaction that started 20 s ago commits only now
+            await insert(conn, USER_A, "jellyfin", "late", "movie", "cataloged", 1, md={"title": "Late"})
+            await conn.execute("UPDATE event SET ingested_at = now() - interval '20 seconds' WHERE ingested_at = (SELECT max(ingested_at) FROM event)")
+            catalog.WATERMARK_LAG_S = 0.0
+            _, wm2 = await catalog.sync_items(conn, wm)
+            total = await conn.fetchval("SELECT count(*) FROM item WHERE source = 'jellyfin'")
+        finally:
+            catalog.WATERMARK_LAG_S = old_lag
+            await conn.close()
+        return fresh_now, total, wm, wm2, since
+
+    fresh_now, total, wm, wm2, since = asyncio.run(go())
+    assert fresh_now == 0 and wm == since  # too recent: deferred, watermark not advanced past it
+    assert total == 2  # both the fresh and the late-committing row are catalogued
+
+
+def test_personal_ranker_rows_are_sealed_and_fall_back(db_dsn):
+    """Stage 2 (NEXT_GENERATION_ARCHITECTURE.md): per-person weights are stored sealed, and a
+    person without enough labelled impressions gets no row (so the API uses the shared ranker)."""
+    import numpy as np
+    import ranker_fit
+    from muse_schema.crypto import P_RANKER_USER
+    from muse_taste.ranking import DEFAULT_WEIGHTS
+
+    async def go():
+        pool = await asyncpg.create_pool(db_dsn, min_size=1, max_size=2, init=_json_codecs)
+        rng = np.random.default_rng(0)
+        F = len(ranker_fit.FEATURES)
+        n = 300
+        X = rng.normal(size=(n + 10, F))
+        y = np.concatenate([(rng.random(n) < 0.3).astype(float), np.zeros(10)])
+        w = np.ones(n + 10)
+        rich, poor = "00000000-0000-0000-0000-0000000000a1", "00000000-0000-0000-0000-0000000000a2"
+        owner = np.array([rich] * n + [poor] * 10)
+        written = await ranker_fit.fit_personals(pool, X, y, w, owner, dict(DEFAULT_WEIGHTS))
+        async with pool.acquire() as conn:
+            rows = {str(r["user_id"]): r for r in await conn.fetch("SELECT user_id, weights::text AS raw, weights, n_labels FROM ranker_model_user")}
+        await pool.close()
+        return written, rows, rich, poor, P_RANKER_USER
+
+    written, rows, rich, poor, purpose = asyncio.run(go())
+    assert written == 1 and set(rows) == {rich}
+    assert "item_sim" not in rows[rich]["raw"]  # sealed at rest: feature names and weights unreadable
+    opened = get_vault().open_json(rows[rich]["weights"], purpose)
+    assert set(opened) >= set(ranker_fit.FEATURES) and rows[rich]["n_labels"] == 300

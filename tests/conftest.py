@@ -30,6 +30,9 @@ os.environ["MUSE_ADMIN_TOKEN"] = "admin-secret"
 os.environ["MUSE_QUERY_EMBEDDER"] = "none"
 os.environ["MUSE_QUERY_EMBED_MOODS"] = "0"
 os.environ["MUSE_OUTBOUND_ALLOW_PRIVATE"] = "example,cal.example"
+# Tests ingest and then run a worker cycle at once; nothing is in flight, so no watermark lag
+# (tests/integration/test_worker.py covers the lag itself).
+os.environ.setdefault("MUSE_INGEST_WATERMARK_LAG_S", "0")
 
 
 # --- encryption ---------------------------------------------------------------------------

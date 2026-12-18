@@ -113,6 +113,8 @@ class TasteProfile:
     evolution: dict = field(default_factory=dict)  # muse_taste.evolution.analyze() output
     reconsume: list = field(default_factory=list)  # muse_taste.reconsume.candidates(): worth watching/hearing again
     muted: list = field(default_factory=list)  # titles you said not to base recommendations on (scrutability)
+    belief: dict = field(default_factory=dict)  # muse_taste.belief.summarise(): GP hyperparameters, catalog centre, calibrated values
+    picks_to_rate: list = field(default_factory=list)  # consumed through a recommendation, not yet judged: ask "good pick?"
 
     def to_json(self) -> dict[str, Any]:
         d = asdict(self)
@@ -150,7 +152,7 @@ class TasteProfile:
 def _round_vectors(d: Any) -> None:
     if isinstance(d, dict):
         for k, v in d.items():
-            if k in ("centroid", "medoid", "vector", "short_term") and isinstance(v, list):
+            if k in ("centroid", "medoid", "vector", "short_term", "center") and isinstance(v, list):
                 d[k] = [round(float(x), 5) for x in v]
             else:
                 _round_vectors(v)
@@ -228,6 +230,8 @@ def build_profile(
     model: str | None = None,
     muted: set[str] | None = None,
     tag_overrides: dict[str, str] | None = None,
+    center: np.ndarray | None = None,
+    belief: bool = True,
 ) -> TasteProfile:
     """Pure function: signals + item vectors in, profile out. No I/O, so the recommendation
     API, the offline evaluator and the tests all run exactly this code."""
@@ -326,6 +330,12 @@ def build_profile(
     )[:MAX_ANCHORS]
     anchors = [Anchor(key=k, preference=s.preference, confidence=s.confidence, weight=s.weight(now)) for k, s in judged]
 
+    belief_state: dict = {}
+    if belief and (pos or neg):
+        from .belief import summarise
+
+        belief_state = summarise(signals, vectors, now, center, exclude=muted)
+
     return TasteProfile(
         user_id=user_id,
         domain=domain,
@@ -346,6 +356,9 @@ def build_profile(
         total_confidence=float(sum(s.confidence for s in signals.values())),
         model=model,
         muted=sorted(muted),
+        belief=belief_state,
+        picks_to_rate=[k for k, s in sorted(signals.items(), key=lambda kv: -(kv[1].last_ts.timestamp() if kv[1].last_ts else 0))
+                       if getattr(s, "recommended", False) and s.seen and not s.explicit][:5],
     )
 
 

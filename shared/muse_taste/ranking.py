@@ -44,7 +44,19 @@ DEFAULT_WEIGHTS: dict[str, float] = {
     "context": 0.30,  # belongs to an interest you tend to watch at this time / day / season
     "stretch": 0.15,  # just beyond the edge of one of your interests (broadening)
     "steer": 0.30,  # belongs to an interest you asked for more (+) or less (-) of
+    # Posterior mean of the GP preference belief (muse_taste.belief), in [-1, 1]. 0 until the
+    # experiments in docs/research/EXPERIMENTS.md justify a weight; see BELIEF_WEIGHT.
+    "belief": 0.0,
 }
+
+# Where a candidate's uncertainty comes from: "belief" = GP posterior std (accounts for
+# correlated and unreliable evidence, 0 confidence without evidence), "kernel" = the original
+# kernel-count heuristic. Both give sigma in score units, so explore/Thompson code is unchanged.
+# "belief" since the closed-loop experiments: explore slots drawn with the GP posterior beat
+# the kernel heuristic on satisfaction (+0.008 [+0.003, +0.014]), regret and recovery after a
+# taste change (EXPERIMENTS.md). Scores (and so exploit slots) are identical in both modes.
+UNCERTAINTY = "belief"
+BELIEF_SCALE = 1.5  # preference units -> feature in [-1, 1] (a "love" is 2.0)
 
 FEATURE_TEXT = {
     "interest": "matches your taste for {interest}",
@@ -116,10 +128,15 @@ def score_candidates(
     mood_vector: np.ndarray | None = None,
     membership_temperature: float = 0.07,
     evolution: Adjustment | None = None,
+    belief=None,
+    uncertainty: str | None = None,
 ) -> list[Scored]:
+    """`belief`: a muse_taste.belief.Belief to use; otherwise one is built from the profile's
+    anchors when the `belief` weight is non-zero or uncertainty == "belief"."""
     if not cands:
         return []
     w = {**DEFAULT_WEIGHTS, **(weights or {})}
+    uncertainty = uncertainty or UNCERTAINTY
     b = profile.baseline
     X = unit(np.stack([np.asarray(c.vector, dtype=np.float32) for c in cands]))
     n = len(cands)
@@ -208,6 +225,18 @@ def score_candidates(
 
     mood = normalise_sim(X @ unit(np.asarray(mood_vector, dtype=np.float32)), b) if mood_vector is not None else None
 
+    # --- belief: GP posterior over preference (muse_taste.belief) ----------------------------
+    pred = None
+    if belief is None and (w.get("belief") or uncertainty == "belief") and anchors:
+        from .belief import for_profile
+
+        # Profiles written before belief.summarise() have no catalog centre: the mean of this
+        # request's candidates and anchors is a (taste-biased) stand-in until the next worker cycle.
+        fallback = np.concatenate([X, A]).mean(0)
+        belief = for_profile(profile, anchor_vectors, fallback_center=fallback)
+    if belief is not None:
+        pred = belief.predict(X)
+
     out: list[Scored] = []
     for i, c in enumerate(cands):
         tag_raw = 0.0
@@ -238,6 +267,8 @@ def score_candidates(
         }
         if mood is not None:
             feats["mood"] = float(np.clip(mood[i], -1, 1))
+        if pred is not None:
+            feats["belief"] = float(np.clip(pred.mean[i] / BELIEF_SCALE, -1, 1))
         for f, arr in evo.items():
             feats[f] = float(arr[i])
         if feats["stretch"] and feats["negative"] > 0.3:
@@ -245,8 +276,15 @@ def score_candidates(
         contrib = {k: w.get(k, 0.0) * v for k, v in feats.items()}
         score = float(sum(contrib.values()))
 
-        sigma = SIGMA0 / math.sqrt(1.0 + float(n_eff[i])) * (1.0 + float(disagreement[i]))
-        confidence = float(np.clip(1.0 - sigma / (SIGMA0 * 2.0), 0.0, 1.0))
+        if pred is not None and uncertainty == "belief":
+            # Share of the prior's standard deviation left after the evidence: 1 = nothing
+            # known (sigma = SIGMA0, confidence 0), 0 = settled.
+            rel = float(pred.std[i] / max(pred.prior_std[i], 1e-9))
+            sigma = SIGMA0 * rel
+            confidence = float(np.clip(1.0 - rel, 0.0, 1.0))
+        else:
+            sigma = SIGMA0 / math.sqrt(1.0 + float(n_eff[i])) * (1.0 + float(disagreement[i]))
+            confidence = float(np.clip(1.0 - sigma / (SIGMA0 * 2.0), 0.0, 1.0))
         hits.sort(key=lambda t: -t[1])
         out.append(
             Scored(
@@ -261,7 +299,7 @@ def score_candidates(
                 vector=X[i],
                 nearest_anchor=nearest[i],
                 top_tags=[t for t, v in hits[:3] if v > 0],
-                payload={**c.payload, "related_via": c.related_via, "related_via_keys": c.related_via_keys, "generators": sorted(c.generators),
+                payload={**c.payload, **({"p_like": round(float(pred.p_like[i]), 4)} if pred is not None else {}), "related_via": c.related_via, "related_via_keys": c.related_via_keys, "generators": sorted(c.generators),
                          "stretch_interest": int(stretch_k[i]) if feats["stretch"] > 0 else None,
                          "context_label": evolution.context_label if evolution is not None else None},
             )

@@ -1,0 +1,3 @@
+score_candidates 400 cands x 400 anchors, d=1024, uncertainty=kernel: median 14 ms
+score_candidates 400 cands x 400 anchors, d=1024, uncertainty=belief: median 35 ms
+build_profile 600 titles: 54 ms without belief state, 185 ms with

@@ -13,6 +13,8 @@ sealed metadata as `_sid` (the source's own item id) and `_canon` (the real cano
 
 from __future__ import annotations
 
+import os
+
 import logging
 from datetime import datetime
 from typing import Any
@@ -57,11 +59,22 @@ def seal(value: Any) -> Any:
     return get_vault().seal_json(value, P_ITEM_DATA) if value is not None else None
 
 
+WATERMARK_LAG_S = float(os.environ.get("MUSE_INGEST_WATERMARK_LAG_S", "120"))
+
+
 async def sync_items(conn: asyncpg.Connection, since: datetime) -> tuple[set[str], datetime]:
     """Upserts items mentioned by events ingested after `since`. Returns touched users and the
     new watermark."""
     vault = get_vault()
-    users = await conn.fetch("SELECT user_id, max(ingested_at) AS last FROM event WHERE ingested_at > $1 GROUP BY user_id", since)
+    # `ingested_at` defaults to now(), the *start* of the inserting transaction. A batch that
+    # started before the newest committed row but commits after this read would sit below the
+    # watermark forever and its items would never be catalogued (docs/research/ENGINEERING_AUDIT.md,
+    # E1). Only advance to a point every transaction older than WATERMARK_LAG has committed past;
+    # newer rows are picked up next cycle.
+    bound = await conn.fetchval("SELECT now() - make_interval(secs => $1::double precision)", WATERMARK_LAG_S)
+    users = await conn.fetch(
+        "SELECT user_id, max(ingested_at) AS last FROM event WHERE ingested_at > $1 AND ingested_at <= $2 GROUP BY user_id", since, bound
+    )
     touched = {str(u["user_id"]) for u in users}
     max_ts = max([since, *(u["last"] for u in users)])
     rows = await conn.fetch(

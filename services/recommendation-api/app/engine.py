@@ -28,7 +28,7 @@ from muse_taste.ranking import DEFAULT_WEIGHTS, CandidateInput, Scored, explain_
 from muse_taste.rerank import daily_seed, select
 from muse_taste.retrieval import interest_quotas, rrf
 from muse_taste.signals import aggregate, feedback_overrides, from_rows
-from muse_schema.crypto import P_PROFILE, get_vault
+from muse_schema.crypto import P_PROFILE, P_RANKER_USER, get_vault
 from muse_taste.store import ITEMS_COLLECTION, open_canon_data, open_payload
 from qdrant_client import QdrantClient
 from qdrant_client.http import models as qm
@@ -87,6 +87,7 @@ class Engine:
         self._embedder_factory = embedder_factory
         self._embedder = None
         self._weights: tuple[float, dict[str, float]] = (0.0, dict(DEFAULT_WEIGHTS))
+        self._user_weights: dict[str, tuple[float, dict[str, float]]] = {}
         self._anchor_cache: dict[tuple[str, str, str], dict[str, np.ndarray]] = {}
 
     # ---- loading --------------------------------------------------------------------------
@@ -96,6 +97,25 @@ class Engine:
                 row = await conn.fetchrow("SELECT weights FROM ranker_model WHERE adopted ORDER BY fitted_at DESC LIMIT 1")
             self._weights = (time.monotonic(), {**DEFAULT_WEIGHTS, **(row["weights"] if row else {})})
         return self._weights[1]
+
+    async def user_weights(self, user_id: str) -> dict[str, float]:
+        """The person's own ranker (stage 2, ranker_fit.fit_personals) over the shared one. Absent
+        (too few labelled impressions, or a database before migration 017): the shared weights."""
+        shared = await self.weights()
+        hit = self._user_weights.get(user_id)
+        if hit and time.monotonic() - hit[0] < 600:
+            return hit[1]
+        personal: dict[str, float] = {}
+        try:
+            async with self.pool.acquire() as conn:
+                row = await conn.fetchrow("SELECT weights FROM ranker_model_user WHERE user_id = $1", uuid.UUID(user_id))
+            if row:
+                personal = get_vault().open_json(row["weights"], P_RANKER_USER) or {}
+        except asyncpg.UndefinedTableError:
+            pass
+        out = {**shared, **{k: float(v) for k, v in personal.items() if k in shared}}
+        self._user_weights[user_id] = (time.monotonic(), out)
+        return out
 
     async def profile(self, user_id: str, domain: str) -> TasteProfile | None:
         async with self.pool.acquire() as conn:
@@ -150,7 +170,8 @@ class Engine:
         return self._embedder
 
     # ---- responsiveness ---------------------------------------------------------------------
-    async def apply_recent(self, prof: TasteProfile, user_id: str, domain: str, disabled: list[str]) -> None:
+    async def apply_recent(self, prof: TasteProfile, user_id: str, domain: str, disabled: list[str],
+                           source_weights: dict[str, float] | None = None) -> None:
         """Folds events that arrived after the profile was computed into it, so feedback is
         visible immediately instead of after the next worker cycle (Wang et al. 2023 measure
         exactly this 'responsiveness')."""
@@ -167,17 +188,8 @@ class Engine:
             prof.muted = sorted(set(prof.muted) | muted)
         if tag_over:
             prof.tag_weights = apply_tag_overrides(prof.tag_weights, prof.tag_scale, tag_over)
-        sig = aggregate(recent, disabled_sources=disabled)
-        seen = set(prof.seen)
-        new_neg, new_pos = [], []
-        for k, s in sig.items():
-            if s.seen or s.explicit:
-                seen.add(k)
-            if s.explicit and s.preference < 0:
-                new_neg.append((k, s))
-            elif s.preference > 0.5:
-                new_pos.append((k, s))
-        prof.seen = sorted(seen)
+        sig = aggregate(recent, disabled_sources=disabled, source_weights=source_weights)
+        new_neg, new_pos = fold_recent(prof, sig)
         if new_neg or new_pos:
             vecs = self.vectors([k for k, _ in new_neg + new_pos])
             for k, s in new_neg:
@@ -321,7 +333,7 @@ class Engine:
         prof = await self.profile(req.user_id, domain)
         adj: Adjustment | None = None
         if prof is not None:
-            await self.apply_recent(prof, req.user_id, domain, overlay.get("disabled_sources") or [])
+            await self.apply_recent(prof, req.user_id, domain, overlay.get("disabled_sources") or [], overlay.get("source_weights") or {})
             # Taste evolution: trends, satiation, rediscovery and rhythms shift interest
             # importance for this request (retrieval slots + calibration targets), in memory only.
             strength = float(overlay.get("evolution_strength", 1.0) if overlay.get("evolution_strength") is not None else 1.0)
@@ -378,7 +390,7 @@ class Engine:
                 )
             )
         anchors = await asyncio.to_thread(self.anchor_vectors, prof) if prof.anchors else {}
-        weights = await self.weights()
+        weights = await self.user_weights(req.user_id)
         scored = score_candidates(prof, cands, anchor_vectors=anchors, weights=weights, mood_vector=mood_vec, evolution=adj)
         timings["score"] = time.monotonic() - t0
         scored.sort(key=lambda s: -s.score)
@@ -446,6 +458,34 @@ class Engine:
             "explanation": {k: round(v, 4) for k, v in s.contributions.items() if abs(v) >= 1e-4},
             "generators": s.payload.get("generators", []),
         }
+
+
+def fold_recent(prof: TasteProfile, sig: dict) -> tuple[list, list]:
+    """Pure part of apply_recent: marks recent titles seen and returns the new (negatives,
+    positives) to add. Idempotent: a title already folded (the profile snapshot overlaps the
+    recent window by the ingest lag) is not added twice. A fresh judgement replaces an older,
+    contradicting one: a thumbs-down on a title that was a positive anchor removes the anchor,
+    and a new positive on a disliked title removes its repulsor (ENGINEERING_AUDIT.md, E4)."""
+    seen = set(prof.seen)
+    new_neg, new_pos = [], []
+    for k, s in sig.items():
+        if s.seen or s.explicit:
+            seen.add(k)
+        if s.explicit and s.preference < 0:
+            new_neg.append((k, s))
+        elif s.preference > 0.5:
+            new_pos.append((k, s))
+    prof.seen = sorted(seen)
+    neg_keys = {k for k, _ in new_neg}
+    pos_keys = {k for k, _ in new_pos}
+    if neg_keys:
+        prof.anchors = [a for a in prof.anchors if not (a.key in neg_keys and a.preference > 0)]
+    if pos_keys:
+        prof.negatives = [p for p in prof.negatives if p.key not in pos_keys]
+        prof.anchors = [a for a in prof.anchors if not (a.key in pos_keys and a.preference < 0)]
+    have_neg = {p.key for p in prof.negatives}
+    have_pos = {a.key for a in prof.anchors if a.preference > 0}
+    return [(k, s) for k, s in new_neg if k not in have_neg], [(k, s) for k, s in new_pos if k not in have_pos]
 
 
 def _tmdb_id(real_key: str | None) -> int | None:

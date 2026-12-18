@@ -106,6 +106,24 @@ def auc(scores: np.ndarray, labels: np.ndarray, weights: np.ndarray | None = Non
     return float(total / (ww[pos].sum() * ww[~pos].sum()))
 
 
+def _paired_auc_gain_lower(s_new: np.ndarray, s_old: np.ndarray, y: np.ndarray, w: np.ndarray, n_boot: int = 200,
+                           level: float = 0.9, seed: int = 0) -> float:
+    """Lower bound of a paired percentile-bootstrap interval for AUC(new) - AUC(old) on the
+    same held-out rows (two-sided `level`, so 0.9 -> the 5th percentile)."""
+    rng = np.random.default_rng(seed)
+    n = len(y)
+    gains = []
+    for _ in range(n_boot):
+        idx = rng.integers(0, n, n)
+        yy = y[idx]
+        if (yy > 0.5).all() or (yy <= 0.5).all():
+            continue
+        gains.append(auc(s_new[idx], yy, w[idx]) - auc(s_old[idx], yy, w[idx]))
+    if not gains:
+        return -1.0
+    return float(np.percentile(gains, 100 * (1 - level) / 2))
+
+
 def _fit_logistic(X: np.ndarray, y: np.ndarray, sw: np.ndarray, prior: np.ndarray, l2: float, iters: int = 60) -> tuple[np.ndarray, float]:
     """Newton-Raphson MAP fit; bias unregularised."""
     n, f = X.shape
@@ -157,7 +175,12 @@ def fit_weights(
 
     auc_d = auc(X[va] @ w0, y[va], sample_weight[va])
     auc_l = auc(X[va] @ learned, y[va], sample_weight[va])
-    adopted = auc_l > auc_d + 0.01
+    # A flat "+0.01 AUC" on a few hundred held-out impressions is inside sampling noise (the
+    # standard error of an AUC on 50 positives is ~0.04; Hanley & McNeil, Radiology 1982), so
+    # the daily refit would adopt noise about as often as signal. Adopt only when the lower
+    # end of a paired bootstrap interval of the gain clears the margin (ENGINEERING_AUDIT.md, E7).
+    gain_lo = _paired_auc_gain_lower(X[va] @ learned, X[va] @ w0, y[va], sample_weight[va])
+    adopted = auc_l > auc_d + 0.01 and gain_lo > 0.0
     weights = {f: float(round(v, 4)) for f, v in zip(feature_names, learned)} if adopted else dict(default)
     for k, v in default.items():
         weights.setdefault(k, v)
@@ -166,3 +189,46 @@ def fit_weights(
         if weights.get(k, 0) > 0:
             weights[k] = default[k]
     return FitResult(weights, adopted, auc_d, auc_l, len(tr), len(va), "adopted" if adopted else "kept hand-set weights (no held-out gain)")
+
+
+# ---- per-person ranker (hierarchical: a person's weights are shrunk toward the shared ones) ----
+
+PERSONAL_MIN_LABELS = 30
+PERSONAL_MIN_POSITIVES = 5
+PERSONAL_L2 = 32.0  # prior precision around the shared weights (tau^2 = 1/32 on the logit scale). Tuned among 2/8/32;
+# looser priors conflict with "good pick?" answers (docs/research/EXPERIMENTS.md, part 2)
+
+
+@dataclass
+class PersonalFit:
+    weights: dict[str, float]
+    n: int
+    n_pos: int
+    scale: float
+    note: str
+
+
+def fit_personal(feature_names: list[str], X: np.ndarray, y: np.ndarray, sample_weight: np.ndarray, shared: dict[str, float],
+                 l2: float = PERSONAL_L2) -> PersonalFit:
+    """One person's ranker as a hierarchical model: w_person ~ N(w_shared, tau^2 I), fitted by
+    MAP on their own labelled impressions (docs/research/NEXT_GENERATION_ARCHITECTURE.md, stage 2).
+    No held-out adoption gate: the prior *is* the protection, since with little or inconsistent
+    evidence the MAP estimate stays at the shared weights. The shared weights are first put
+    on this person's logit scale by one scalar, exactly as fit_weights does, so the prior is
+    "the shared ranker, calibrated to this person". Returns weights in score units."""
+    w0 = np.array([shared.get(f, 0.0) for f in feature_names])
+    n = len(y)
+    n_pos = int((y > 0.5).sum())
+    if n < PERSONAL_MIN_LABELS or n_pos < PERSONAL_MIN_POSITIVES or n_pos == n:
+        return PersonalFit(dict(shared), n, n_pos, 1.0, "not enough labelled impressions; shared weights")
+    s0 = X @ w0
+    a_theta, _ = _fit_logistic(s0[:, None], y, sample_weight, np.array([1.0]), l2=0.0)
+    a = float(max(a_theta[0], 0.5))
+    w_logit, _ = _fit_logistic(X, y, sample_weight, a * w0, l2=l2)
+    learned = w_logit / a
+    weights = dict(shared)
+    weights.update({f: float(round(v, 4)) for f, v in zip(feature_names, learned)})
+    for k in ("negative", "fatigue", "satiation"):
+        if k in shared and weights.get(k, 0) > 0:
+            weights[k] = shared[k]
+    return PersonalFit(weights, n, n_pos, a, "personal MAP fit")

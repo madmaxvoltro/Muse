@@ -84,6 +84,59 @@ def daily_seed(user_id: str, surface: str, day: date | None = None) -> int:
     return int(hashlib.sha256(f"{user_id}:{surface}:{day.isoformat()}".encode()).hexdigest()[:8], 16)
 
 
+# Exploration policy. "fixed" (before 2026-11): a fixed share of slots (explore_ratio) goes to
+# Thompson draws. "ids": information-directed (Russo & Van Roy, Operations Research 2018): before
+# the list is composed, a slot is reserved for an uncertain candidate only when its squared expected regret per
+# unit of information, delta^2 / g, is below IDS_THRESHOLD, with g = 1/2 log(1 + sigma^2 / NOISE^2)
+# (the information a judgement of a Gaussian-belief candidate carries) and delta = the score it
+# displaces minus its own. explore_ratio then caps the share (x2) rather than fixing it, so the
+# user's explore dial still bounds how much of a row exploration may take. Choice of policy and
+# threshold: docs/research/EXPERIMENTS.md, part 2.
+EXPLORE_MODE = "ids"  # held-out closed loop: satisfaction +0.010/+0.011, regret -0.011/-0.013 vs "fixed"; explore hit rate 0.31 vs 0.15
+IDS_THRESHOLD = 0.3  # tuning people, among 0.03 / 0.1 / 0.3 / 1 (after the similarity discount); at >= 0.3 it rarely binds
+IDS_NOISE = 0.5  # judgement noise in score units (= ranking.SIGMA0, the prior std)
+IDS_MIN_DELTA = 0.02
+
+
+def info_gain(sigma: float, noise: float = IDS_NOISE) -> float:
+    return 0.5 * math.log1p((sigma / noise) ** 2)
+
+
+def _ids_choose(pool: list[Scored], limit: int, cap: int, thr: float, baseline: float) -> list[Scored]:
+    """Information-directed choice of explore slots, made *before* the list is composed so the
+    exploit part stays calibrated across interests. Slot j displaces the (limit-j)-th best score;
+    a candidate outside the top `limit` takes it if delta^2 / g < thr. The information g of a
+    candidate is discounted by its similarity to what the list already holds (the likely exploit
+    picks and earlier explore picks): in a GP, judging a title close to ones already being shown
+    resolves little new uncertainty. Without this the cheapest "exploration" is near-duplicates
+    of the dominant interest."""
+    if cap <= 0 or len(pool) <= limit:
+        return []
+    ranked = sorted(pool, key=lambda s: -s.score)
+    top, rest = ranked[:limit], ranked[limit:]
+    cands = [s for s in rest if s.features.get("negative", 0) < 0.5 and s.sigma > 0]
+    held = [s.vector for s in top]
+    chosen: list[Scored] = []
+    for j in range(cap):
+        if not cands:
+            break
+        displaced = top[limit - 1 - j].score
+        H = np.stack(held)
+        def ratio(c: Scored) -> float:
+            delta = max(displaced - c.score, IDS_MIN_DELTA)
+            novelty = 1.0 - float(np.clip(normalise_sim(H @ c.vector, baseline).max(), 0.0, 1.0))
+            g = info_gain(c.sigma) * novelty
+            return delta * delta / max(g, 1e-9) - STRETCH_EXPLORE_BONUS * 0.1 * c.features.get("stretch", 0.0)
+        r = {id(c): ratio(c) for c in cands}
+        c = min(cands, key=lambda c: r[id(c)])
+        if r[id(c)] >= thr:
+            break
+        cands.remove(c)
+        chosen.append(c)
+        held.append(c.vector)
+    return chosen
+
+
 def select(
     pool: list[Scored],
     profile: TasteProfile,
@@ -92,15 +145,23 @@ def select(
     seed: int = 0,
     lam_cal: float = CAL_LAMBDA,
     lam_red: float = RED_LAMBDA,
+    explore_mode: str | None = None,
+    ids_threshold: float | None = None,
 ) -> list[Scored]:
     if not pool or limit <= 0:
         return []
+    mode = explore_mode or EXPLORE_MODE
     pool = dedupe_collections(pool)
     thompson(pool, seed)
 
     n_explore = 0
     if explore_ratio > 0 and len(pool) > limit:
         n_explore = max(1, round(limit * explore_ratio))
+    ids_chosen: list[Scored] = []
+    if mode == "ids":
+        cap = min(max(1, round(limit * explore_ratio * 2)), limit // 2) if n_explore else 0
+        ids_chosen = _ids_choose(pool, limit, cap, IDS_THRESHOLD if ids_threshold is None else ids_threshold, profile.baseline)
+        n_explore = len(ids_chosen)
     n_exploit = limit - n_explore
 
     K = len(profile.interests)
@@ -152,7 +213,7 @@ def select(
                 best, best_v = s, v
         return best
 
-    remaining = list(pool)
+    remaining = [s for s in pool if not any(s is c for c in ids_chosen)]
     for _ in range(min(n_exploit, len(remaining))):
         s = pick(
             remaining,
@@ -168,7 +229,7 @@ def select(
             counts += m
 
     explore: list[Scored] = []
-    if n_explore and remaining:
+    if n_explore and remaining and mode != "ids":
         sigmas = np.array([s.sigma for s in remaining])
         cutoff = float(np.median(sigmas))
         uncertain = [s for s in remaining if s.sigma >= cutoff and s.features.get("negative", 0) < 0.5]
@@ -184,6 +245,10 @@ def select(
             s.explore = True
             explore.append(s)
             sel_vecs.append(s.vector)
+
+    for c in ids_chosen:
+        c.explore = True
+        explore.append(c)
 
     # Interleave explore picks at even spacing, not dumped at the end where nobody looks.
     if explore:
