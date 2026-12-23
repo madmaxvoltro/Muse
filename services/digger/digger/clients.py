@@ -195,6 +195,16 @@ class MusicBrainz:
                     best = (key, g["id"], g.get("title") or rel.get("title"))
         return {"mbid": best[1], "title": best[2]} if best else None
 
+    def length_of(self, artist: str, title: str) -> int | None:
+        """Seconds of the version of a song that is on the most releases; None if unknown."""
+        try:
+            data = self._get("recording", query=f'recording:"{_lucene(title)}" AND artist:"{_lucene(artist)}" AND status:official', limit=50)
+        except Unavailable:  # nice to have: title and artist still have to match
+            return None
+        same = [r for r in (data or {}).get("recordings", []) if r.get("length") and not r.get("video") and norm(r.get("title")) == norm(title)]
+        best = max(same, key=lambda r: len(r.get("releases") or []), default=None)
+        return round(best["length"] / 1000) if best else None
+
     def find_album(self, artist: str, title: str) -> str | None:
         data = self._get("release-group", query=f'releasegroup:"{_lucene(title)}" AND artist:"{_lucene(artist)}"', limit=50)
         hits = [g for g in (data or {}).get("release-groups", []) if norm(g.get("title")) == norm(title)]

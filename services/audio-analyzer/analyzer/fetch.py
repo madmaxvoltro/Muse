@@ -11,8 +11,10 @@ import asyncio
 import numpy as np
 
 
-async def decode(url: str, start: float = 0.0, duration: float = 30.0, sr: int = 48000, timeout: float = 120) -> np.ndarray:
+async def decode(url: str, start: float = 0.0, duration: float = 30.0, sr: int = 48000, timeout: float = 120, proxy: str | None = None) -> np.ndarray:
     args = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error"]
+    if proxy:
+        args += ["-http_proxy", proxy]
     if start > 0:
         args += ["-ss", f"{start:.2f}"]
     args += ["-t", f"{duration:.2f}", "-i", url, "-vn", "-ac", "1", "-ar", str(sr), "-f", "f32le", "pipe:1"]

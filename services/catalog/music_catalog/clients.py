@@ -20,6 +20,7 @@ import time
 from typing import Any
 
 import httpx
+from muse_taste.external_http import external_client
 
 log = logging.getLogger("muse.catalog.clients")
 
@@ -52,10 +53,13 @@ class _Throttle:
 
 class Http:
     def __init__(self, transport: httpx.AsyncBaseTransport | None = None) -> None:
-        self.client = httpx.AsyncClient(timeout=20, headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
-                                        transport=transport, follow_redirects=True)
+        kw: dict[str, Any] = {"headers": {"User-Agent": USER_AGENT, "Accept": "application/json"}, "follow_redirects": True}
+        # All of these are on the internet: through the VPN proxy, or not at all
+        self.client = httpx.AsyncClient(timeout=20, transport=transport, **kw) if transport else external_client(20, "music catalog", **kw)
 
     async def get(self, url: str, params: dict | None = None, throttle: _Throttle | None = None) -> Any:
+        if self.client is None:
+            return None
         for attempt in range(3):
             if throttle:
                 await throttle.wait()
@@ -78,7 +82,8 @@ class Http:
         return None
 
     async def close(self) -> None:
-        await self.client.aclose()
+        if self.client:
+            await self.client.aclose()
 
 
 class MusicBrainz:

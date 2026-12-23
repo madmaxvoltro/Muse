@@ -38,6 +38,7 @@ x-embedding-env: &embedding-env
   MUSE_EMBED_API_KEY_FILE: /run/secrets/embed_api_key
   MUSE_EMBED_ALLOW_EXTERNAL: ${MUSE_EMBED_ALLOW_EXTERNAL:-false}
   HF_HUB_DISABLE_TELEMETRY: "1"
+  HF_HUB_OFFLINE: ${MUSE_MODELS_OFFLINE:-0}  # 1 once the models are downloaded: no more visits to Hugging Face
   DO_NOT_TRACK: "1"
 
 x-llm-env: &llm-env
@@ -226,6 +227,7 @@ services:
       <<: *db
       MUSE_DB_USER: muse_catalog
       MUSE_DB_PASSWORD_FILE: /run/secrets/db_muse_catalog
+      MUSE_EXTERNAL_PROXY: ${MUSE_EXTERNAL_PROXY:-}  # MusicBrainz, ListenBrainz, Deezer
       MUSE_REC_URL: http://recommendation-api:8001
       MUSE_REC_READ_KEY_FILE: /run/secrets/query_read_key
     secrets: [muse_master_key, db_muse_catalog, query_read_key]
@@ -266,6 +268,8 @@ services:
       <<: *db
       MUSE_DB_USER: muse_audio
       MUSE_DB_PASSWORD_FILE: /run/secrets/db_muse_audio
+      MUSE_EXTERNAL_PROXY: ${MUSE_EXTERNAL_PROXY:-}  # previews; Mono and Navidrome stay direct
+      HF_HUB_OFFLINE: ${MUSE_MODELS_OFFLINE:-0}
       MUSE_QDRANT_URL: http://qdrant:6333
       MUSE_QDRANT_API_KEY_FILE: /run/secrets/qdrant_api_key
       MUSE_MONO_URL: ${MUSE_MONO_URL:-}
@@ -290,6 +294,7 @@ services:
       <<: *db
       MUSE_DB_USER: muse_scheduler
       MUSE_DB_PASSWORD_FILE: /run/secrets/db_muse_scheduler
+      MUSE_EXTERNAL_PROXY: ${MUSE_EXTERNAL_PROXY:-}  # weather; home addresses stay direct
       MUSE_REC_URL: http://recommendation-api:8001
       MUSE_REC_READ_KEY_FILE: /run/secrets/query_read_key
       MUSE_WEATHER_LAT: ${MUSE_WEATHER_LAT:-}
@@ -436,7 +441,7 @@ services:
     networks: [public]
 
   # Optional: Muse's own way out to the internet (--profile vpn). Mullvad WireGuard in gluetun with
-  # its HTTP proxy on vpn:8888. Only internet requests use it (MUSE_EXTERNAL_PROXY: TMDB, Trakt);
+  # its HTTP proxy on vpn:8888. Everything Muse asks the internet uses it (MUSE_EXTERNAL_PROXY);
   # Radarr/Sonarr, Jellyfin, Mono and Muse's own services are reached directly. gluetun's firewall
   # is the kill switch: tunnel down, requests fail (served from cache), nothing leaves unprotected.
   # Values from a Mullvad WireGuard config: [Interface] Address -> MUSE_VPN_ADDRESSES (IPv4 only),
@@ -464,6 +469,7 @@ services:
       HTTPPROXY_LOG: "off"
       TZ: ${MUSE_TIMEZONE:-UTC}
     secrets: [wireguard_private_key]
+    ports: ["127.0.0.1:${MUSE_VPN_PROXY_PORT:-18888}:8888"]  # for Mono on this machine; not reachable from outside
     logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
     networks: [egress]
 

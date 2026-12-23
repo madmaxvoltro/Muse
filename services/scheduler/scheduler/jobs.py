@@ -26,6 +26,7 @@ import httpx
 from muse_schema import notify
 from muse_schema.storage import fetch_open, item_ids
 from muse_schema.config import secret
+from muse_taste.external_http import is_home
 
 log = logging.getLogger("muse.scheduler")
 
@@ -42,6 +43,26 @@ MAX_ATTEMPTS = len(BACKOFF_MIN) + 1
 
 def _j(v: Any) -> Any:
     return json.loads(v) if isinstance(v, str) else v
+
+
+class Http:
+    """Home addresses directly, everything else through the VPN proxy, or not at all."""
+
+    def __init__(self, home: httpx.AsyncClient, outside: httpx.AsyncClient | None) -> None:
+        self.home, self.outside = home, outside
+
+    def _for(self, url: str) -> httpx.AsyncClient:
+        if is_home(url):
+            return self.home
+        if self.outside is None:
+            raise httpx.ConnectError("no VPN proxy (MUSE_EXTERNAL_PROXY), so nothing goes to the internet")
+        return self.outside
+
+    async def get(self, url: str, **kw: Any) -> httpx.Response:
+        return await self._for(url).get(url, **kw)
+
+    async def post(self, url: str, **kw: Any) -> httpx.Response:
+        return await self._for(url).post(url, **kw)
 
 
 # --- weather -------------------------------------------------------------------------------------------

@@ -14,6 +14,7 @@ query API uses it for "search by sound" and taste portraits; the model lives onl
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import os
@@ -32,6 +33,8 @@ from muse_schema.config import secret
 from pydantic import BaseModel, Field
 from qdrant_client import QdrantClient
 from qdrant_client.http.models import Distance, PointStruct, VectorParams
+
+from muse_taste.external_http import external_client, external_proxy
 
 from . import features as F
 from .embed import CLAP_SR, DIM, track_embedding
@@ -86,7 +89,7 @@ async def enqueue_library(conn) -> int:
     return int(res.split()[-1])
 
 
-async def resolve(conn, http: httpx.AsyncClient, source: str, sid: str) -> tuple[str, bool, float | None, dict] | None:
+async def resolve(conn, http: httpx.AsyncClient | None, source: str, sid: str) -> tuple[str, bool, float | None, dict] | None:
     """(url, is_preview, duration, metadata) or None when there is nothing to listen to."""
     md = next((r["metadata"] for r in await fetch_open(
         conn, "SELECT source, source_item_id, metadata FROM event WHERE source = $1 AND source_item_id = ANY($2::text[]) "
@@ -102,7 +105,7 @@ async def resolve(conn, http: httpx.AsyncClient, source: str, sid: str) -> tuple
         q = urlencode({"id": sid, "u": NAVIDROME_USER, "t": hashlib.md5((NAVIDROME_PASSWORD + salt).encode()).hexdigest(), "s": salt,
                        "v": "1.16.1", "c": "muse-audio", "format": "raw"})
         return f"{NAVIDROME_URL}/rest/stream?{q}", False, md.get("duration_s"), md
-    if source == "catalog" and md.get("deezer_id"):
+    if source == "catalog" and md.get("deezer_id") and http is not None:
         try:  # preview URLs are signed and expire: always ask for a fresh one
             r = await http.get(f"{DEEZER_URL}/track/{md['deezer_id']}")
             preview = (r.json() or {}).get("preview") if r.status_code == 200 else None
@@ -113,13 +116,15 @@ async def resolve(conn, http: httpx.AsyncClient, source: str, sid: str) -> tuple
     return None
 
 
-async def analyze_item(conn, qd: QdrantClient, http: httpx.AsyncClient, clap, source: str, sid: str, decoder=decode) -> str:
+async def analyze_item(conn, qd: QdrantClient, http: httpx.AsyncClient | None, clap, source: str, sid: str, decoder=decode) -> str:
     target = await resolve(conn, http, source, sid)
     if target is None:
         await conn.execute("UPDATE item_audio SET status = 'unavailable', analyzed_at = now() WHERE source = $1 AND source_item_id = $2",
                            source, sid)
         return "unavailable"
     url, preview, duration, md = target
+    if preview and decoder is decode:  # on the internet, unlike the library's own songs
+        decoder = functools.partial(decode, proxy=external_proxy())
     parts: dict[str, dict] = {}
     body_wave: np.ndarray | None = None
     for name, (start, length) in segments(duration, preview).items():
@@ -144,7 +149,7 @@ async def analyze_item(conn, qd: QdrantClient, http: httpx.AsyncClient, clap, so
     return "done"
 
 
-async def run_cycle(pool, qd: QdrantClient, http: httpx.AsyncClient, clap, decoder=decode, limit: int = PER_CYCLE) -> dict:
+async def run_cycle(pool, qd: QdrantClient, http: httpx.AsyncClient | None, clap, decoder=decode, limit: int = PER_CYCLE) -> dict:
     stats = {"queued": 0, "done": 0, "failed": 0, "unavailable": 0}
     async with pool.acquire() as conn:
         stats["queued"] = await enqueue_library(conn)
@@ -194,13 +199,13 @@ async def _loop() -> None:
     ensure_collection(qd)
     state["clap"] = await asyncio.to_thread(load_clap)
     state["pool"] = pool
-    async with httpx.AsyncClient(timeout=20, headers={"User-Agent": "MuseAudio/0.1"}) as http:
-        while True:
-            try:
-                await run_cycle(pool, qd, http, state["clap"])
-            except Exception:
-                log.exception("audio cycle failed")
-            await asyncio.sleep(INTERVAL)
+    http = external_client(20, "previews of songs you don't have", headers={"User-Agent": "MuseAudio/0.1"})
+    while True:
+        try:
+            await run_cycle(pool, qd, http, state["clap"])
+        except Exception:
+            log.exception("audio cycle failed")
+        await asyncio.sleep(INTERVAL)
 
 
 @asynccontextmanager

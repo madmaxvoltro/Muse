@@ -102,7 +102,8 @@ class Worker:
             if found:
                 return self._as_album(job, found["mbid"], found["title"])
             self.store.update(job, album={"mbid": None, "artist": job["artist"], "title": None, "year": None, "tracks": [
-                {"title": job["title"], "artist": job["artist"], "disc": None, "no": None, "seconds": None}]})
+                {"title": job["title"], "artist": job["artist"], "disc": None, "no": None,
+                 "seconds": self.mb.length_of(job["artist"], job["title"])}]})
             return job
         mbid = job["mbid"] or self.mb.find_album(job["artist"], job["title"])
         if not mbid:

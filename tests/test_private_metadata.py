@@ -128,6 +128,24 @@ def test_internet_requests_need_the_vpn_proxy(monkeypatch):
     asyncio.run(c.aclose())
 
 
+@pytest.mark.parametrize("url,home", [
+    ("http://10.0.0.5/cal.ics", True), ("http://100.70.1.2:8080/x", True), ("http://nas.lan/x", True), ("http://homeassistant:8123/", True),
+    ("http://[fd00::1]/", True), ("https://calendar.google.com/x.ics", False), ("http://8.8.8.8/", False), ("http://lan.example.com/", False),
+    ("http://10.0.0.5.example.com/", False), ("nonsense", False)])
+def test_what_counts_as_home(url, home):
+    assert external_http.is_home(url) is home
+
+
+def test_catalog_asks_nothing_without_the_vpn(monkeypatch):
+    monkeypatch.delenv("MUSE_EXTERNAL_PROXY", raising=False)
+    monkeypatch.delenv("MUSE_EXTERNAL_REQUIRE_PROXY", raising=False)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "services" / "catalog"))
+    from music_catalog import clients
+
+    http = clients.Http()
+    assert http.client is None and asyncio.run(http.get("https://musicbrainz.org/ws/2/artist")) is None
+
+
 class Embedder:
     def embed(self, texts):
         return np.ones((len(texts), 8), dtype=np.float32)

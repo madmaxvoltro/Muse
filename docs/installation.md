@@ -188,8 +188,12 @@ works: [`services/digger`](../services/digger/README.md).
 TMDB makes recommendations much better (keywords, cast, "fans also liked"), but every lookup
 tells TMDB which titles you have. Muse keeps that away from you:
 
-* **Only through the VPN.** Internet requests (TMDB, Trakt) go through Muse's own gluetun
-  container. Without it TMDB is off (`MUSE_EXTERNAL_REQUIRE_PROXY`, on by default), and
+* **Only through the VPN.** Everything Muse asks the internet (TMDB, Trakt, MusicBrainz,
+  ListenBrainz, Deezer, weather, calendars and webhooks that aren't on your network) goes through
+  Muse's own gluetun container; without it those features are off. Deezer refuses some VPN
+  addresses: discovery then runs on MusicBrainz and ListenBrainz only. Once the models are
+  downloaded, `MUSE_MODELS_OFFLINE=1` ends the visits to Hugging Face. Other programs on this
+  machine can use the same way out at `http://127.0.0.1:18888` (`MUSE_VPN_PROXY_PORT`). Without it TMDB is off (`MUSE_EXTERNAL_REQUIRE_PROXY`, on by default), and
   `./muse setup` / `./muse doctor` don't test the key from this machine either. Local services
   (Radarr/Sonarr, Jellyfin, Mono) are always reached directly.
 * **Asked once.** Every TMDB answer is kept in `tmdb_cache` (encrypted, the key is a blind

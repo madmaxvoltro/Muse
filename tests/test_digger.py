@@ -266,6 +266,25 @@ def test_discovery_gets_the_studio_album_and_wishlist_only_the_song(world, make)
     assert [t["filename"][-16:] for t in world.batches[only(world)]["transfers"]] == ["Closing Time.flac"[-16:]]
 
 
+def test_a_single_song_must_have_the_right_length(world, make, monkeypatch):
+    monkeypatch.setattr(clients.MusicBrainz, "length_of", lambda self, a, t: 200)
+    world.wanted = [wanted(kind="recording", mbid=None, title="Opening", origin="user")]
+    world.peers = [peer("wrong", "The Band - X", songs=[("Opening", 260)], speed=10**7), peer("right", "The Band - X", songs=[("Opening", 201)])]
+    d = make()
+    d.tick()
+    assert world.batches[only(world)]["user"] == "right"
+
+
+def test_song_length_comes_from_the_most_released_version():
+    def answer(r):
+        return httpx.Response(200, json={"recordings": [
+            {"title": "Opening", "length": 90_000, "releases": [{}]}, {"title": "Opening", "length": 200_400, "releases": [{}] * 5},
+            {"title": "Opening (live)", "length": 300_000, "releases": [{}] * 9}]})
+    assert clients.MusicBrainz(transport=httpx.MockTransport(answer), gap=0).length_of("The Band", "Opening") == 200
+    down = clients.MusicBrainz(transport=httpx.MockTransport(lambda r: httpx.Response(503)), gap=0)
+    assert down.length_of("The Band", "Opening") is None
+
+
 def test_two_songs_of_one_album_are_one_download(world, make):
     world.wanted = [wanted(kind="recording", mbid=None, title=t, origin="discovery") for t in ("Opening", "Closing Time")]
     world.peers = [peer("anna", "The Band - Great Album")]
