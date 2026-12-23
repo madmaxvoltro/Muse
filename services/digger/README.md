@@ -17,8 +17,9 @@ assistant on the download server.
 ## What happens to a wanted item
 
 1. **Which album?** MusicBrainz says what is on it, with lengths. A song that Muse *discovered*
-   becomes its studio album (`DIGGER_DISCOVERY=track` for only the song); a song someone put on a
-   wishlist stays one song; an artist becomes their three newest albums. Wishes go before ideas.
+   or someone requested becomes its studio album (`DIGGER_DISCOVERY=track` for only the song). When
+   two searches find nobody with a requested song's whole album, it gets the song alone. A song
+   from a wishlist stays one song; an artist becomes their three newest albums. Wishes go before ideas.
 2. **Who has it?** One folder of one peer must hold every track, by title and length (8 s of slack).
    CD-quality FLAC first, then hi-res (three times the size for no audible gain), then Apple
    Lossless. MP3/AAC from 220 kbps only after two searches without anything lossless

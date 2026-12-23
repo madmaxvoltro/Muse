@@ -272,9 +272,30 @@ def test_discovery_gets_the_studio_album_and_wishlist_only_the_song(world, make)
     assert [t["filename"][-16:] for t in world.batches[only(world)]["transfers"]] == ["Closing Time.flac"[-16:]]
 
 
+def test_a_requested_song_brings_its_album(world, make):
+    world.wanted, world.peers = [wanted(kind="recording", mbid=None, title="Opening", origin="user")], [peer("anna", "The Band - Great Album")]
+    d = make()
+    d.tick()
+    assert len(world.batches[only(world)]["transfers"]) == 3
+
+
+def test_a_requested_song_comes_alone_when_nobody_has_the_album(world, make):
+    w = wanted(kind="recording", mbid=None, title="Opening", origin="user")
+    world.wanted, world.peers = [w], [peer("anna", "The Band - X", songs=SONGS[:1])]
+    d = make()
+    d.tick()
+    (job,) = d.store.jobs("queued")
+    assert not world.batches and job["kind"] == "release"  # first another try for the album
+    d.store.update(job, next_try=0)
+    d.start_next(), d.start_next()
+    assert len(world.batches[only(world)]["transfers"]) == 1
+    (job,) = d.store.jobs("downloading")
+    assert (job["kind"], job["title"], d.store.wanted_ids(job["id"])) == ("recording", "Opening", [w["id"]])
+
+
 def test_a_single_song_must_have_the_right_length(world, make, monkeypatch):
     monkeypatch.setattr(clients.MusicBrainz, "length_of", lambda self, a, t: 200)
-    world.wanted = [wanted(kind="recording", mbid=None, title="Opening", origin="user")]
+    world.wanted = [wanted(kind="recording", mbid=None, title="Opening", origin="wishlist")]
     world.peers = [peer("wrong", "The Band - X", songs=[("Opening", 260)], speed=10**7), peer("right", "The Band - X", songs=[("Opening", 201)])]
     d = make()
     d.tick()

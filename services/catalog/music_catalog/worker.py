@@ -384,6 +384,8 @@ async def add_wanted(conn, user_id: uuid.UUID | None, *, kind: str, artist_name:
             "id": str(row["id"]), "kind": kind, "mbid": mbid, "artist_mbid": artist_mbid, "artist": artist_name, "title": title,
             "origin": origin, "reason": reason, "score": score,
         }, user_id=user_id, key=f"wanted:{row['id']}")
+        if origin == "wishlist":  # an imported playlist is hundreds of songs at once
+            return True
         await notify.admin(
             conn, "music.wanted", "music", f"Wanted: {f'{title} by ' if title else ''}{artist_name}",
             reason or "On the household's wanted list for your download tool.",
@@ -446,9 +448,10 @@ async def mark_in_library(conn) -> int:
     have = await library_keys(conn)
     albums = {(norm(primary_artist(md.get("artist"))), norm(md["album"])) for md in await _library_tracks(conn) if md.get("album")}
     n = 0
-    for w in await conn.fetch("SELECT id, kind, artist_name, title FROM wanted WHERE status IN ('wanted', 'grabbed')"):
+    for w in await conn.fetch("SELECT id, kind, artist_name, title, origin FROM wanted WHERE status IN ('wanted', 'grabbed')"):
         hit = (w["kind"] == "recording" and track_key(w["artist_name"], w["title"]) in have) or \
-              (w["kind"] == "release" and (norm(primary_artist(w["artist_name"])), norm(w["title"])) in albums)
+              (w["kind"] == "release" and w["origin"] not in ("user", "assistant")  # they may have some of its songs; the importer reports it
+               and (norm(primary_artist(w["artist_name"])), norm(w["title"])) in albums)
         if hit:
             await conn.execute("UPDATE wanted SET status = 'in_library', updated_at = now() WHERE id = $1", w["id"])
             n += 1

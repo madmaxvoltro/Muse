@@ -127,6 +127,29 @@ async def test_full_cycle(conn, db):
     assert await conn.fetchval("SELECT status FROM wanted WHERE dedupe_key = 'release:rg-new'") == "in_library"
 
 
+async def test_an_imported_song_is_wanted_without_a_notice_each(conn, db):
+    await conn.execute("INSERT INTO event (user_id, source, source_item_id, item_type, action, action_weight, metadata) "
+                       "VALUES ($1, 'mono', 'wish:1', 'track', 'favorited', 1.5, $2::jsonb)", USER,
+                       json.dumps({"title": "Racoon - Oceaan", "artist": "Racoon"}))
+    before = await conn.fetchval("SELECT count(*) FROM admin_notification")
+    assert await W.wishlist_wanted(conn) == 1 and await W.wishlist_wanted(conn) == 0
+    row = await conn.fetchrow("SELECT * FROM wanted WHERE origin = 'wishlist'")
+    assert (row["kind"], row["artist_name"], row["title"], row["status"]) == ("recording", "Racoon", "Oceaan", "wanted")
+    assert await conn.fetchval("SELECT count(*) FROM admin_notification") == before
+
+
+async def test_a_song_of_an_album_someone_asked_for_is_not_the_album(conn):
+    async def ask(origin):
+        await W.add_wanted(conn, USER, kind="release", artist_name="Kensington", title="Rivals", origin=origin, dedupe_key=origin)
+
+    async def status(origin):
+        return await conn.fetchval("SELECT status FROM wanted WHERE origin = $1", origin)
+
+    await ask("user"), await ask("new_release")
+    await W.mark_in_library(conn)  # "Sorry" and "War" are there
+    assert (await status("user"), await status("new_release")) == ("wanted", "in_library")
+
+
 def test_track_keys():
     assert W.track_key("Kensington", "Kensington - Sorry (Remastered 2020)") == W.track_key("Kensington feat. X", "Sorry")
     assert W.norm("Bløf") == W.norm("BLØF") and W.primary_artist("A feat. B") == "A"

@@ -23,9 +23,11 @@ RETRY_AFTER = [6 * HOUR, 24 * HOUR, 72 * HOUR, 168 * HOUR, 168 * HOUR]  # then i
 KEEP_CANDIDATES = 6
 ARTIST_ALBUMS = 3  # someone asked for an artist: their newest albums
 ASKED = {"user", "assistant", "wishlist"}  # a person wanted this; it goes before Muse's own ideas
+WHOLE_ALBUM = {"discovery", "user", "assistant"}  # a song from these brings its album; a wishlist can be hundreds of loose songs
 ASK_AGAIN_AFTER = 6 * HOUR
 WANTED_LIMIT = 1000  # what Muse returns at most
 QUEUE_SHOWN = 500
+ONLY_THE_SONG = "nobody has the whole album, looking for the song"
 
 
 class Worker:
@@ -99,10 +101,14 @@ class Worker:
                                    origin=job["origin"], priority=job["priority"])
             return self._as_album(job, albums[0]["mbid"], albums[0]["title"])
         if job["kind"] == "recording":
-            whole = self.cfg.discovery == "album" and job["origin"] == "discovery"
+            whole = self.cfg.discovery == "album" and job["origin"] in WHOLE_ALBUM and not job["note"] == ONLY_THE_SONG
             found = self.mb.album_of(job["artist"], job["title"], job["mbid"]) if whole else None
             if found:
-                return self._as_album(job, found["mbid"], found["title"])
+                song = {"key": job["key"], "title": job["title"], "mbid": job["mbid"]}
+                album_job = self._as_album(job, found["mbid"], found["title"])
+                if album_job and job["origin"] in ASKED:
+                    self.store.update(job, album={**job["album"], "song": song})
+                return album_job
             self.store.update(job, album={"mbid": None, "artist": job["artist"], "title": None, "year": None, "tracks": [
                 {"title": job["title"], "artist": job["artist"], "disc": None, "no": None,
                  "seconds": self.mb.length_of(job["artist"], job["title"])}]})
@@ -181,10 +187,20 @@ class Worker:
             return True
         candidates = job["candidates"] or self.find(job)
         if not candidates:
-            self.retry_later(job, "nobody online has it complete")
+            if not self._only_the_song(job):
+                self.retry_later(job, "nobody online has it complete")
             return True
         self.store.update(job, candidates=candidates)
         self.try_candidate(job)
+        return True
+
+    def _only_the_song(self, job: dict) -> bool:
+        """Someone asked for a song and its album isn't to be had, twice: then at least the song."""
+        song = job["album"].get("song")
+        if not song or job["attempts"] < 1 or len(self.store.wanted_ids(job["id"])) != 1 or self.store.by_key(song["key"]):
+            return False
+        log.info("job %s: nobody has the whole album, looking for the song", job["id"])
+        self.store.update(job, kind="recording", key=song["key"], title=song["title"], mbid=song["mbid"], album=None, next_try=0, note=ONLY_THE_SONG)
         return True
 
     def _say(self, reason: str | None) -> None:
