@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import hmac
+import time
 import uuid
-from datetime import date
-from typing import Any
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from muse_schema import notify
 from muse_schema.config import secret
 from pydantic import BaseModel, Field
 
-from .auth import Principal, current_principal, principal_for_token, resolve_user, writer
+from .auth import Principal, admin_only, current_principal, principal_for_token, resolve_user, writer
 from .db import get_pool
 
 router = APIRouter(tags=["music"])
@@ -154,7 +155,7 @@ async def update_wanted(wanted_id: str, body: WantedPatch, p: Principal = Depend
 
 
 # --- the digger (services/digger), usually on another machine ---------------------------------------
-# Its key opens these two calls and nothing else: no profiles, no history, not even whose wish it is.
+# Its key opens these three calls and nothing else: no profiles, no history, not even whose wish it is.
 
 DIGGER_KEY = secret("MUSE_DIGGER_KEY", "") or ""
 DIGGER_FIELDS = ("id", "kind", "mbid", "artist_mbid", "artist", "title", "release_date", "score", "origin")
@@ -187,6 +188,106 @@ async def digger_report(wanted_id: uuid.UUID, body: WantedPatch) -> dict:
     if status is None:
         raise HTTPException(404, "no such wanted item")
     return {"id": str(wanted_id), "status": status}
+
+
+class QueueJob(BaseModel):
+    id: int
+    wanted_ids: list[uuid.UUID] = Field(default_factory=list, max_length=200)
+    kind: str = Field(max_length=20)
+    artist: str = Field(max_length=300)
+    title: str | None = Field(None, max_length=300)
+    state: Literal["queued", "downloading", "uploading"]
+    size: int = Field(0, ge=0)
+    done: int = Field(0, ge=0)
+    speed: int | None = Field(None, ge=0)
+    note: str | None = Field(None, max_length=300)
+    next_try: float | None = None
+
+
+class QueueIn(BaseModel):
+    jobs: list[QueueJob] = Field(max_length=500)
+    used_today: int = 0
+    daily_limit: int = 0
+    blocked: str | None = Field(None, max_length=300)
+
+
+# The digger sends its whole queue every few seconds, so memory is the right place for it. A removal
+# also dismisses the wanted items, which is stored: it still happens when this process restarts.
+_queue: QueueIn | None = None
+_queue_at = 0.0
+_removed: set[int] = set()
+QUEUE_FRESH_S = 90
+
+
+@router.put("/v1/digger/queue", dependencies=[Depends(digger)])
+async def digger_queue(body: QueueIn) -> dict:
+    """The digger shows what it is doing, and hears which jobs people removed."""
+    global _queue, _queue_at
+    _queue, _queue_at = body, time.time()
+    _removed.intersection_update(j.id for j in body.jobs)
+    ids = [w for j in body.jobs for w in j.wanted_ids]
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        live = {r["id"] for r in await conn.fetch("SELECT id FROM wanted WHERE id = ANY($1::uuid[]) AND status <> 'dismissed'", ids)}
+    gone = {j.id for j in body.jobs if j.wanted_ids and not live.intersection(j.wanted_ids)}
+    return {"cancel": sorted(_removed | gone)}
+
+
+@router.get("/v1/downloads", dependencies=[Depends(admin_only)])
+async def downloads() -> dict:
+    """Everything being fetched or waiting for it: the digger's queue plus wanted items it doesn't have (yet)."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch("SELECT * FROM wanted WHERE status IN ('wanted', 'grabbed', 'failed') ORDER BY score DESC, created_at LIMIT 1000")
+    online = time.time() - _queue_at < QUEUE_FRESH_S
+    items, taken = [], set()
+    for j in _queue.jobs if _queue else []:
+        taken.update(j.wanted_ids)
+        if j.id in _removed:
+            continue
+        items.append({"id": f"job:{j.id}", "kind": j.kind, "artist": j.artist, "title": j.title, "state": j.state, "size": j.size, "done": j.done,
+                      "speed": j.speed if online else None, "note": j.note, "next_try": j.next_try, "removable": True})
+    now = datetime.now(timezone.utc)
+    for r in rows:
+        if r["id"] in taken:
+            continue
+        # grabbed, but the digger is done with it: it is in the inbox, on its way into the library
+        state = {"wanted": "queued", "grabbed": "importing", "failed": "failed"}[r["status"]]
+        later = r["release_date"] and r["release_date"] > now.date()
+        items.append({"id": f"wanted:{r['id']}", "kind": r["kind"], "artist": r["artist_name"], "title": r["title"], "state": state, "size": 0, "done": 0,
+                      "speed": None, "note": f"comes out on {r['release_date'].isoformat()}" if later else None, "next_try": None,
+                      "removable": state != "importing" or now - r["updated_at"] > timedelta(days=1)})
+    order = {"downloading": 0, "uploading": 1, "importing": 2, "queued": 3, "failed": 4}
+    items.sort(key=lambda i: order[i["state"]])  # stable: the digger's own order within each
+    return {"digger": {"online": online, "seen_at": _queue_at or None, "used_today": _queue.used_today if _queue else 0,
+                       "daily_limit": _queue.daily_limit if _queue else 0, "blocked": _queue.blocked if _queue and online else None},
+            "items": items}
+
+
+@router.delete("/v1/downloads/{item}")
+async def remove_download(item: str, p: Principal = Depends(admin_only)) -> dict:
+    """Stop it and take it off the list. Muse won't suggest it again; asking for it again still works."""
+    if not p.can_write:
+        raise HTTPException(403, "this token is read-only")
+    what, _, rest = item.partition(":")
+    if what == "job":
+        job = next((j for j in (_queue.jobs if _queue else []) if str(j.id) == rest), None)
+        if not job:
+            raise HTTPException(404, "that download is already gone")
+        _removed.add(job.id)
+        ids = job.wanted_ids
+    else:
+        try:
+            ids = [uuid.UUID(rest)]
+        except ValueError:
+            raise HTTPException(404, "no such download")
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        done = await conn.fetch("UPDATE wanted SET status = 'dismissed', updated_at = now() WHERE id = ANY($1::uuid[]) "
+                                "AND status IN ('wanted', 'grabbed', 'failed') RETURNING id", ids)
+    if what != "job" and not done:
+        raise HTTPException(404, "that download is already gone")
+    return {"ok": True}
 
 
 @router.get("/v1/users/{user}/releases")

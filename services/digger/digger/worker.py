@@ -25,6 +25,7 @@ ARTIST_ALBUMS = 3  # someone asked for an artist: their newest albums
 ASKED = {"user", "assistant", "wishlist"}  # a person wanted this; it goes before Muse's own ideas
 ASK_AGAIN_AFTER = 6 * HOUR
 WANTED_LIMIT = 1000  # what Muse returns at most
+QUEUE_SHOWN = 500
 
 
 class Worker:
@@ -32,6 +33,7 @@ class Worker:
         self.cfg, self.store, self.slskd, self.muse, self.mb, self.inbox = cfg, store, slskd, muse, mb, inbox
         self.last_sync = self.last_search = float("-inf")
         self.blocked: str | None = None
+        self.measured: dict[int, tuple[float, int]] = {}  # job -> when, bytes: for its speed
 
     # --- the wanted list ---
 
@@ -323,6 +325,36 @@ class Worker:
         self.store.report(job, "grabbed")
         log.info("job %s: in the inbox (%d files)", job["id"], len(manifest_files))
 
+    # --- the queue page ---
+
+    def show_queue(self) -> None:
+        now, measured, rows = time.time(), {}, []
+        waiting = sorted(self.store.jobs("queued"), key=lambda j: (-j["priority"], j["attempts"], j["id"]))
+        for j in (self.store.jobs("downloading", "uploading") + waiting)[:QUEUE_SHOWN]:
+            done, speed = sum(j["seen"].values()), None
+            if j["state"] == "downloading":
+                at, before = self.measured.get(j["id"], (now, done))
+                speed = round(max(0, done - before) / (now - at)) if now > at else None
+                measured[j["id"]] = (now, done)
+            rows.append({"id": j["id"], "wanted_ids": self.store.wanted_ids(j["id"]), "kind": j["kind"], "artist": j["artist"][:300],
+                         "title": (j["title"] or "")[:300] or None, "state": j["state"], "size": j["size"], "done": done, "speed": speed,
+                         "note": (j["note"] or "")[:300] or None, "next_try": j["next_try"] or None})
+        self.measured = measured
+        for job_id in self.muse.queue({"jobs": rows, "used_today": self.store.used_today(), "daily_limit": self.cfg.daily_bytes,
+                                       "blocked": self.blocked}):
+            self.remove(job_id)
+
+    def remove(self, job_id: int) -> None:
+        """Someone took it off the list. Muse keeps asking until the job is gone, so a failure here is retried."""
+        job = self.store.job(job_id)
+        if not job or job["state"] not in ("queued", "downloading", "uploading"):
+            return
+        if job["state"] == "downloading" and job["candidates"]:
+            self.slskd.cancel(job["candidates"][0]["username"], job["batch"])
+        self._clean(job)
+        self.store.delete(job_id)
+        log.info("job %s: removed by hand", job_id)
+
     # --- loop ---
 
     def _try(self, what: str, fn, *a) -> bool:
@@ -346,6 +378,7 @@ class Worker:
             self.last_sync = time.monotonic()
             self._try("wanted list", self.sync)
         self._try("next download", self._start_when_ready)
+        self._try("queue", self.show_queue)
 
     def _start_when_ready(self) -> None:
         if not self.store.next_queued(time.time()):

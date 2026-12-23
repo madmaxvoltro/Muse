@@ -300,8 +300,13 @@ The `wanted` and `new_release` webhooks push the same data the moment it appears
 shows up in Mono, the row flips to `in_library` by itself.
 
 Muse has such a tool itself: the [digger](../../services/digger/README.md) (Soulseek). It uses
-`GET /v1/digger/wanted` and `PUT /v1/digger/wanted/<id>` with its own key (`X-Muse-Digger-Key`, from
-`./muse digger`), which opens only those two calls and doesn't show whose wish something is.
+`GET /v1/digger/wanted`, `PUT /v1/digger/wanted/<id>` and `PUT /v1/digger/queue` with its own key
+(`X-Muse-Digger-Key`, from `./muse digger`), which opens only those calls and doesn't show whose wish
+something is.
+
+**The queue** (admin token): `GET /v1/downloads` lists what is downloading, waiting or not found, and
+`DELETE /v1/downloads/<id>` stops it and takes it off the list. The digger hears about it within
+seconds; it calls Muse, never the other way round. Mono shows this on its admin page.
 
 **Lidarr-style import list**: `GET /v1/wanted/lidarr?token=<read-only token>` returns
 `[{"MusicBrainzId", "ArtistMusicBrainzId", "ArtistName", "AlbumMusicBrainzId", "AlbumTitle"}]`.

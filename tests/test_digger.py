@@ -61,6 +61,8 @@ class World:
         self.wanted, self.reports, self.muse_up = [], [], True
         self.objects: dict[str, bytes] = {}
         self.s3_up = True
+        self.cancelled: list[tuple[str, bool]] = []  # transfer id, also removed from slskd's list
+        self.queue, self.remove = None, set()  # the queue page: what it got, titles someone removed
         self.library: list[dict] = []
         self.mono_rejects = False
 
@@ -90,6 +92,7 @@ class World:
             b = self.batches.get(path.rsplit("/", 1)[1])
             return j(200, json={"transfers": b["transfers"]}) if b else j(404)
         if r.method == "DELETE":
+            self.cancelled.append((path.rsplit("/", 1)[1], r.url.params.get("remove") == "true"))
             return j(204)
         raise AssertionError(path)
 
@@ -111,6 +114,9 @@ class World:
         if r.method == "GET":
             return httpx.Response(200, json={"wanted": self.wanted})
         body = json.loads(r.content)
+        if r.url.path == "/v1/digger/queue":
+            self.queue = body
+            return httpx.Response(200, json={"cancel": [j["id"] for j in body["jobs"] if j["title"] in self.remove]})
         wid = r.url.path.rsplit("/", 1)[1]
         self.reports.append((wid, body["status"]))
         if body["status"] != "wanted":
@@ -360,6 +366,37 @@ def test_next_peer_when_one_refuses_or_fails(world, make):
     assert len(world.batches) == 1  # slskd may still be retrying
     d.tick()
     assert [b["user"] for b in world.batches.values()] == ["b", "c"]
+
+
+def test_queue_page_shows_progress_and_removes_a_running_download(world, make):
+    world.wanted, world.peers = [wanted()], [peer("a", "Great Album")]
+    d = make()
+    d.tick()
+    (job,) = world.queue["jobs"]
+    assert (job["state"], job["title"], job["done"]) == ("downloading", "Great Album", 0) and job["size"] > 0
+    assert world.queue["daily_limit"] == d.cfg.daily_bytes and job["wanted_ids"]
+    batch = only(world)
+    world.batches[batch]["transfers"][0]["bytesTransferred"] = 5000
+    d.tick()
+    assert world.queue["jobs"][0]["done"] == 5000 and world.queue["jobs"][0]["speed"] > 0
+    (world.downloads / batch).mkdir(exist_ok=True)
+    world.remove = {"Great Album"}
+    d.tick()
+    assert not d.store.jobs("queued", "downloading") and not (world.downloads / batch).exists()
+    ids = {t["id"] for t in world.batches[batch]["transfers"]}
+    assert {i for i, gone in world.cancelled if not gone} == ids == {i for i, gone in world.cancelled if gone}  # stopped, and off its list
+    d.tick()
+    assert world.queue["jobs"] == [] and d.store.used_today() == 5000  # what was fetched still counts
+
+
+def test_queue_page_removes_what_is_waiting(world, make):
+    world.wanted, world.peers = [wanted()], []
+    d = make()
+    d.tick()
+    assert world.queue["jobs"][0]["state"] == "queued" and "nobody" in world.queue["jobs"][0]["note"]
+    world.remove, world.wanted = {"Great Album"}, []
+    d.tick()
+    assert not d.store.jobs("queued")
 
 
 def test_stalled_download_moves_on(world, make):

@@ -113,7 +113,7 @@ class Slskd:
 
 
 class Muse:
-    """The two calls the digger's key allows: read the wanted list, report on an item."""
+    """What the digger's key allows: read the wanted list, report on an item, show the queue."""
 
     def __init__(self, s: MuseSettings, transport: httpx.BaseTransport | None = None) -> None:
         verify: Any = ssl.create_default_context(cafile=s.ca) if s.ca else True
@@ -135,6 +135,19 @@ class Muse:
             raise Unavailable(f"Muse: {type(e).__name__}: {e}") from e
         if r.status_code >= 400 and r.status_code != 404:  # 404: the item is gone, nothing to report
             raise Unavailable(f"Muse answered {r.status_code}")
+
+
+    def queue(self, snapshot: dict) -> list[int]:
+        """Show Muse what is going on; returns the jobs someone removed there."""
+        try:
+            r = self.http.put("/v1/digger/queue", json=snapshot)
+        except httpx.HTTPError as e:
+            raise Unavailable(f"Muse: {type(e).__name__}: {e}") from e
+        if r.status_code == 404:  # a Muse from before the queue page
+            return []
+        if r.status_code != 200:
+            raise Unavailable(f"Muse answered {r.status_code}")
+        return [int(i) for i in r.json()["cancel"]]
 
 
 # --- public databases ---------------------------------------------------------------------------
