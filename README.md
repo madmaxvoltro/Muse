@@ -101,6 +101,7 @@ services/catalog/             music beyond the library: public databases, new re
 services/audio-analyzer/      listens to music: features + CLAP embeddings (CPU or GPU)
 services/scheduler/           weather, calendars, webhooks, digest, goals, retention
 services/curator/             autonomous storage-budget manager
+services/digger/              music downloader for the wanted list (Soulseek, on its own server: deploy/digger)
 adapters/                one subdirectory per source, each a small standalone service (+ importer CLI)
 tests/                   engine unit tests + integration tests (Postgres, in-memory Qdrant)
 jellyfin-plugin/          C#/.NET plugin, IHomeScreenSection-scoped

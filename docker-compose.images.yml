@@ -26,6 +26,9 @@ services:
   catalog:
     image: ${MUSE_IMAGE_REGISTRY:-ghcr.io/madmaxvoltro}/muse-catalog:${MUSE_IMAGE_TAG:-latest}
     pull_policy: missing
+  digger-import:
+    image: ${MUSE_IMAGE_REGISTRY:-ghcr.io/madmaxvoltro}/muse-digger:${MUSE_IMAGE_TAG:-latest}
+    pull_policy: missing
   audio-analyzer:
     image: ${MUSE_IMAGE_REGISTRY:-ghcr.io/madmaxvoltro}/muse-audio-analyzer:${MUSE_IMAGE_TAG:-latest}
     pull_policy: missing

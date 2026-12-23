@@ -1,0 +1,130 @@
+# Muse's music downloader ("digger"), for its own machine. Setup: docs/digger-install-prompt.md.
+#
+#   slskd   Soulseek client. Has no network of its own: it lives inside the VPN container.
+#   vpn     Mullvad WireGuard (gluetun). Its firewall is the kill switch: no tunnel, no Soulseek.
+#   digger  reads Muse's wanted list, drives slskd, checks and tags, uploads to the S3 inbox.
+#
+# Nothing is published on the host. The digger reaches Muse and S3 directly (over your tailnet);
+# MusicBrainz and the cover archive go through the VPN's HTTP proxy.
+
+x-common: &common
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
+
+services:
+  vpn:
+    <<: *common
+    image: qmcgaw/gluetun:v3
+    cap_add: [NET_ADMIN]
+    devices: [/dev/net/tun:/dev/net/tun]
+    environment:
+      VPN_SERVICE_PROVIDER: custom
+      VPN_TYPE: wireguard
+      VPN_ENDPOINT_IP: ${VPN_ENDPOINT_IP:?see .env.example}
+      VPN_ENDPOINT_PORT: ${VPN_ENDPOINT_PORT:-51820}
+      WIREGUARD_PUBLIC_KEY: ${VPN_PUBLIC_KEY:?see .env.example}
+      WIREGUARD_ADDRESSES: ${VPN_ADDRESSES:?see .env.example}
+      WIREGUARD_PRIVATE_KEY_SECRETFILE: /run/secrets/wireguard_private_key
+      DOT: "off"
+      DNS_ADDRESS: ${VPN_DNS:-10.64.0.1}  # Mullvad's resolver, inside the tunnel
+      FIREWALL_INPUT_PORTS: "5030,8888"   # slskd's API and the proxy, for the digger's container only
+      HTTPPROXY: "on"
+      HTTPPROXY_LISTENING_ADDRESS: ":8888"
+      HTTPPROXY_LOG: "off"
+      TZ: ${TZ:-UTC}
+    secrets: [wireguard_private_key]
+
+  slskd:
+    <<: *common
+    image: slskd/slskd:0.26.2
+    network_mode: service:vpn
+    user: "10001:10001"
+    cap_drop: [ALL]
+    entrypoint: ["/bin/sh", "-c"]
+    # slskd takes its credentials from the environment only; read them from the secret files here
+    command:
+      - |
+        export SLSKD_SLSK_USERNAME="$$(cat /run/secrets/soulseek_username)"
+        export SLSKD_SLSK_PASSWORD="$$(cat /run/secrets/soulseek_password)"
+        export SLSKD_API_KEY="$$(cat /run/secrets/slskd_key)"
+        export SLSKD_PASSWORD="$$(cat /run/secrets/slskd_key)"
+        exec ./slskd
+    environment:
+      SLSKD_APP_DIR: /app
+      SLSKD_DOWNLOADS_DIR: /downloads
+      SLSKD_INCOMPLETE_DIR: /downloads/.incomplete
+      SLSKD_NO_VERSION_CHECK: "true"
+      # No SLSKD_SHARED_DIR: nothing is shared with the network.
+    volumes:
+      - slskd:/app
+      - downloads:/downloads
+    secrets: [soulseek_username, soulseek_password, slskd_key]
+    depends_on:
+      vpn: {condition: service_healthy}
+      init: {condition: service_completed_successfully}
+
+  # Volumes start out empty and owned by root; slskd and the digger run as 10001.
+  init:
+    build: {context: ../.., dockerfile: services/digger/Dockerfile}
+    image: muse-digger
+    user: "0"
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE]
+    command: ["sh", "-c", "mkdir -p /downloads/.incomplete && chown 10001:10001 /app-data /downloads /downloads/.incomplete /state"]
+    volumes:
+      - slskd:/app-data
+      - downloads:/downloads
+      - state:/state
+
+  digger:
+    <<: *common
+    image: muse-digger
+    pull_policy: never
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]
+    cap_drop: [ALL]
+    environment:
+      DIGGER_SLSKD_URL: http://vpn:5030
+      DIGGER_SLSKD_KEY_FILE: /run/secrets/slskd_key
+      DIGGER_PROXY: http://vpn:8888
+      DIGGER_USER_AGENT: ${DIGGER_USER_AGENT:-MuseDigger/1.0}
+      DIGGER_MUSE_URL: ${DIGGER_MUSE_URL:?see .env.example}
+      DIGGER_MUSE_KEY_FILE: /run/secrets/muse_key
+      DIGGER_MUSE_CA: /run/secrets/muse_ca
+      DIGGER_S3_ENDPOINT: ${DIGGER_S3_ENDPOINT:?see .env.example}
+      DIGGER_S3_BUCKET: ${DIGGER_S3_BUCKET:?see .env.example}
+      DIGGER_S3_REGION: ${DIGGER_S3_REGION:-us-east-1}
+      DIGGER_S3_PREFIX: ${DIGGER_S3_PREFIX:-inbox}
+      DIGGER_S3_ACCESS_KEY_FILE: /run/secrets/s3_access_key
+      DIGGER_S3_SECRET_KEY_FILE: /run/secrets/s3_secret_key
+      DIGGER_DAILY_GB: ${DIGGER_DAILY_GB:-30}
+      DIGGER_TOTAL_GB: ${DIGGER_TOTAL_GB:-0}
+      DIGGER_MAX_ALBUM_GB: ${DIGGER_MAX_ALBUM_GB:-3}
+      DIGGER_MIN_FREE_GB: ${DIGGER_MIN_FREE_GB:-10}
+      DIGGER_DISCOVERY: ${DIGGER_DISCOVERY:-album}
+      DIGGER_ALLOW_LOSSY: ${DIGGER_ALLOW_LOSSY:-true}
+      DIGGER_MIN_SCORE: ${DIGGER_MIN_SCORE:-0}
+      DIGGER_PARALLEL: ${DIGGER_PARALLEL:-3}
+    volumes:
+      - downloads:/downloads
+      - state:/state
+    secrets: [slskd_key, muse_key, muse_ca, s3_access_key, s3_secret_key]
+    depends_on:
+      slskd: {condition: service_started}
+
+volumes:
+  slskd:
+  downloads:
+  state:
+
+secrets:
+  wireguard_private_key: {file: ./secrets/wireguard_private_key}
+  soulseek_username: {file: ./secrets/soulseek_username}
+  soulseek_password: {file: ./secrets/soulseek_password}
+  slskd_key: {file: ./secrets/slskd_key}
+  muse_key: {file: ./secrets/muse_key}
+  muse_ca: {file: ./secrets/muse_ca}
+  s3_access_key: {file: ./secrets/s3_access_key}
+  s3_secret_key: {file: ./secrets/s3_secret_key}

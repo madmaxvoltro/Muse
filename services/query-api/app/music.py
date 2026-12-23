@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import hmac
 import uuid
 from datetime import date
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from muse_schema import notify
+from muse_schema.config import secret
 from pydantic import BaseModel, Field
 
 from .auth import Principal, current_principal, principal_for_token, resolve_user, writer
@@ -149,6 +151,42 @@ async def update_wanted(wanted_id: str, body: WantedPatch, p: Principal = Depend
             wid, body.status, body.external_id,
         )
         return wanted_json(row)
+
+
+# --- the digger (services/digger), usually on another machine ---------------------------------------
+# Its key opens these two calls and nothing else: no profiles, no history, not even whose wish it is.
+
+DIGGER_KEY = secret("MUSE_DIGGER_KEY", "") or ""
+DIGGER_FIELDS = ("id", "kind", "mbid", "artist_mbid", "artist", "title", "release_date", "score", "origin")
+
+
+async def digger(x_muse_digger_key: str = Header("")) -> None:
+    if not DIGGER_KEY or not hmac.compare_digest(x_muse_digger_key.encode(), DIGGER_KEY.encode()):
+        raise HTTPException(401, "invalid X-Muse-Digger-Key")
+
+
+@router.get("/v1/digger/wanted", dependencies=[Depends(digger)])
+async def digger_wanted(limit: int = Query(1000, ge=1, le=1000)) -> dict:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        rows = await _list(conn, None, "wanted", None, None, 0.0, limit)
+    return {"wanted": [{k: w[k] for k in DIGGER_FIELDS} for w in rows]}
+
+
+@router.put("/v1/digger/wanted/{wanted_id}", dependencies=[Depends(digger)])
+async def digger_report(wanted_id: uuid.UUID, body: WantedPatch) -> dict:
+    """grabbed / in_library / failed, or back to wanted. What a person dismissed stays dismissed."""
+    if body.status not in ("wanted", "grabbed", "in_library", "failed"):
+        raise HTTPException(422, "status must be wanted, grabbed, in_library or failed")
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        status = await conn.fetchval(
+            "UPDATE wanted SET status = CASE WHEN status = 'dismissed' OR (status = 'in_library' AND $2 <> 'in_library') "
+            "THEN status ELSE $2 END, external_id = COALESCE($3, external_id), updated_at = now() WHERE id = $1 RETURNING status",
+            wanted_id, body.status, body.external_id)
+    if status is None:
+        raise HTTPException(404, "no such wanted item")
+    return {"id": str(wanted_id), "status": status}
 
 
 @router.get("/v1/users/{user}/releases")

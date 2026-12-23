@@ -176,6 +176,13 @@ From the terminal:
 ./muse curator pause | resume | run
 ```
 
+## The digger: music from Soulseek
+
+Muse's wanted list (new releases, discoveries, Mono wishlist) can be downloaded by a separate server
+and end up in Mono. `./muse digger` prints what that server needs, `./muse digger setup` starts
+Muse's half, and [`digger-install-prompt.md`](digger-install-prompt.md) installs the rest. How it
+works: [`services/digger`](../services/digger/README.md).
+
 ## Private metadata (TMDB over a VPN)
 
 TMDB makes recommendations much better (keywords, cast, "fans also liked"), but every lookup

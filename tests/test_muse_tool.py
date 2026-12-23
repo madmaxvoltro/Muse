@@ -82,3 +82,19 @@ def test_terminal_qr_decodes():
                 img[(y + b) * s:(y + b + 1) * s, (x + b) * s:(x + b + 1) * s] = 0
     assert cv2.QRCodeDetector().detectAndDecode(img)[0] == text
     assert qr.to_svg(code).startswith("<svg")
+
+
+def test_digger_setup_keeps_the_rest_of_env(tmp_path, monkeypatch, capsys):
+    m, calls = load_tool(tmp_path, monkeypatch)
+    m.ensure_secrets({})
+    (tmp_path / ".env").write_text("# mine\nMUSE_MODE=tailscale\nMUSE_TLS_HOST=muse.example\nCOMPOSE_PROFILES=music,tls\nMUSE_MONO_URL=http://mono:8420\n")
+    answers = {"S3 endpoint": "http://s3:9000", "bucket": "music"}
+    monkeypatch.setattr(m, "ask", lambda prompt, default=None, secret=False, choices=None: answers.get(prompt, default or "typed"))
+    m.cmd_digger(type("A", (), {"action": "setup"}))
+    env = m.env_values()
+    assert env["COMPOSE_PROFILES"] == "music,tls,digger" and env["MUSE_MONO_URL"] == "http://mono:8420" and env["DIGGER_S3_BUCKET"] == "music"
+    assert (tmp_path / ".env").read_text().startswith("# mine\n") and "typed" not in (tmp_path / ".env").read_text()
+    assert m.read_secret("mono_admin_token") == "typed"
+    out = capsys.readouterr().out
+    assert "DIGGER_MUSE_URL=https://muse.example:8443/query" in out and m.read_secret("digger_key") in out and "typed" not in out
+    assert any("digger-import" in c for c in calls)

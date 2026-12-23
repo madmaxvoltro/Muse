@@ -207,9 +207,10 @@ services:
       MUSE_REC_READ_KEY_FILE: /run/secrets/query_read_key
       MUSE_ADMIN_TOKEN_FILE: /run/secrets/admin_token
       MUSE_ADAPTER_KEYS_FILE: /run/secrets/adapter_keys
+      MUSE_DIGGER_KEY_FILE: /run/secrets/digger_key
       MUSE_AUDIO_URL: http://audio-analyzer:8004
       MUSE_OUTBOUND_ALLOW_PRIVATE: ${MUSE_OUTBOUND_ALLOW_PRIVATE:-}
-    secrets: [muse_master_key, db_muse_query, qdrant_read_key, query_read_key, admin_token, adapter_keys]
+    secrets: [muse_master_key, db_muse_query, qdrant_read_key, query_read_key, admin_token, adapter_keys, digger_key]
     volumes: [hf_cache:/cache/hf]
     ports: ["${MUSE_BIND:-127.0.0.1}:${MUSE_QUERY_PORT:-8772}:8002"]
     depends_on:
@@ -231,6 +232,30 @@ services:
     depends_on:
       admin: {condition: service_completed_successfully}
     networks: [data, public, egress]
+
+  # Muse's side of the music downloader (--profile digger; ./muse digger setup). The digger itself
+  # runs on another machine (deploy/digger) and leaves finished albums in an S3 inbox; this
+  # checks them, adds them to Mono and ticks them off the wanted list.
+  digger-import:
+    <<: *hardening
+    build: {context: ., dockerfile: services/digger/Dockerfile}
+    command: ["python", "-m", "digger", "import"]
+    profiles: [digger]
+    environment:
+      DIGGER_MUSE_URL: http://query-api:8002
+      DIGGER_MUSE_KEY_FILE: /run/secrets/digger_key
+      DIGGER_S3_ENDPOINT: ${DIGGER_S3_ENDPOINT:-}
+      DIGGER_S3_BUCKET: ${DIGGER_S3_BUCKET:-}
+      DIGGER_S3_REGION: ${DIGGER_S3_REGION:-us-east-1}
+      DIGGER_S3_PREFIX: ${DIGGER_S3_PREFIX:-inbox}
+      DIGGER_S3_ACCESS_KEY_FILE: /run/secrets/digger_s3_access_key
+      DIGGER_S3_SECRET_KEY_FILE: /run/secrets/digger_s3_secret_key
+      MUSE_MONO_URL: ${MUSE_MONO_URL:-}
+      DIGGER_MONO_ADMIN_TOKEN_FILE: /run/secrets/mono_admin_token
+    secrets: [digger_key, digger_s3_access_key, digger_s3_secret_key, mono_admin_token]
+    volumes: [digger_work:/work]
+    depends_on: [query-api]
+    networks: [egress]
 
   # Listens to music: tempo, key, energy... and CLAP embeddings (what it sounds like).
   audio-analyzer:
@@ -475,6 +500,7 @@ volumes:
   qdrant_data:
   hf_cache:
   caddy_data:
+  digger_work:
 
 secrets:
   muse_master_key: {file: ./secrets/muse_master_key}
@@ -513,3 +539,7 @@ secrets:
   admin_token: {file: ./secrets/admin_token}
   query_read_key: {file: ./secrets/query_read_key}
   mono_stream_token: {file: ./secrets/mono_stream_token}
+  digger_key: {file: ./secrets/digger_key}
+  digger_s3_access_key: {file: ./secrets/digger_s3_access_key}
+  digger_s3_secret_key: {file: ./secrets/digger_s3_secret_key}
+  mono_admin_token: {file: ./secrets/mono_admin_token}

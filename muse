@@ -10,6 +10,7 @@
   ./muse pair [vesper|mono]  QR code / one-time code: connect Vesper's or Mono's server, no keys to copy
   ./muse invite [--user ID]  a one-time code with a personal token (one person's app or assistant)
   ./muse curator [status|pause|resume|run|budget GB|keep|unkeep|remove TYPE TMDB_ID]
+  ./muse digger [setup]   the music downloader on another server: its connection details; setup starts the importer
   ./muse keys             show the keys clients need (Vesper, Jellyfin plugin, MCP)
   ./muse ca               print the TLS root certificate (lan/tailscale mode)
   ./muse import KIND FILE --user ID [--profile NAME]
@@ -59,6 +60,7 @@ SECRET_FILES = [
     "db_muse_query", "db_muse_vector", "db_muse_catalog", "db_muse_audio", "db_muse_scheduler",
     "admin_token", "adapter_key_mono", "query_read_key", "mono_stream_token",
     "adapter_key_navidrome", "adapter_key_audiobookshelf", "navidrome_password", "navidrome_users", "audiobookshelf_token",
+    "digger_key", "digger_s3_access_key", "digger_s3_secret_key", "mono_admin_token",
 ]
 
 
@@ -218,12 +220,14 @@ def ensure_secrets(provided: dict[str, str]) -> list[str]:
         "adapter_key_mono": _token(),  # Mono's key: events to the ingestion API, its user's calls to the query API
         "query_read_key": _token(),  # the query API, catalog and scheduler reading recommendations
         "mono_stream_token": _token(),  # same value as MONO_MUSE_STREAM_TOKEN in Mono: lets the audio analyzer listen
+        "digger_key": _token(),  # the music downloader: the wanted list and nothing else
     }
     for name, value in gen.items():
         if _write_secret(name, value):
             created.append(name)
     for name in ("tmdb_api_key", "jellyfin_api_key", "radarr_api_key", "sonarr_api_key", "embed_api_key", "llm_api_key",
-                 "navidrome_password", "navidrome_users", "audiobookshelf_token", "wireguard_private_key"):
+                 "navidrome_password", "navidrome_users", "audiobookshelf_token", "wireguard_private_key",
+                 "digger_s3_access_key", "digger_s3_secret_key", "mono_admin_token"):
         if name in provided:
             _write_secret(name, provided[name], overwrite=True)
         elif not (SECRETS / name).exists():
@@ -1040,6 +1044,49 @@ def cmd_curator(a) -> None:
             print(f"    {e['at'][:16].replace('T', ' ')}  {e['kind']:<16} {e.get('title') or e.get('tmdb_id') or ''}")
 
 
+def set_env(values: dict[str, str]) -> None:
+    """Change these lines in .env and leave the rest as it is."""
+    lines = ENV.read_text().splitlines()
+    for k, v in values.items():
+        hit = [i for i, line in enumerate(lines) if line.startswith(f"{k}=")]
+        if hit:
+            lines[hit[-1]] = f"{k}={v}"
+        else:
+            lines.append(f"{k}={v}")
+    ENV.write_text("\n".join(lines) + "\n")
+
+
+def cmd_digger(a) -> None:
+    """The music downloader on another machine: what to fill in there, and Muse's own half."""
+    need_setup()
+    ensure_secrets({})
+    if a.action == "setup":
+        env = env_values()
+        print("  The S3 inbox (where the download server leaves finished albums) and Mono.")
+        values = {
+            "DIGGER_S3_ENDPOINT": ask("S3 endpoint", env.get("DIGGER_S3_ENDPOINT") or None),
+            "DIGGER_S3_BUCKET": ask("bucket", env.get("DIGGER_S3_BUCKET") or None),
+            "MUSE_MONO_URL": ask("Mono's address, as containers reach it", env.get("MUSE_MONO_URL") or None),
+        }
+        for name, prompt in (("digger_s3_access_key", "S3 access key (may read and delete in inbox/)"), ("digger_s3_secret_key", "S3 secret key"),
+                             ("mono_admin_token", "Mono's MONO_ADMIN_TOKEN")):
+            typed = ask(prompt + (" (Enter keeps the current one)" if read_secret(name) else ""), read_secret(name) or None, secret=True)
+            _write_secret(name, typed, overwrite=True)
+        profiles = [p for p in env.get("COMPOSE_PROFILES", "").split(",") if p]
+        values["COMPOSE_PROFILES"] = ",".join(dict.fromkeys([*profiles, "digger"]))
+        set_env(values)
+        compose("up", "-d", "--build", "digger-import", "query-api")
+        ok("the importer runs (./muse logs digger-import)")
+    if not base_url():
+        warn("Muse only listens on this machine (mode local). Another machine needs mode lan or tailscale: ./muse setup")
+    r = compose("exec", "-T", "tls-proxy", "cat", "/data/caddy/pki/authorities/local/root.crt", check=False, capture=True) if base_url() else None
+    print("\n  For .env on the download server (docs/digger-install-prompt.md):\n")
+    print(f"DIGGER_MUSE_URL={client_urls()['query_url']}")
+    print(f"DIGGER_MUSE_KEY={read_secret('digger_key')}")
+    if r is not None and r.returncode == 0:
+        print(f"DIGGER_MUSE_CA_SHA256={pem_sha256(r.stdout.decode())}")
+
+
 def cmd_ca(a) -> None:
     r = compose("exec", "-T", "tls-proxy", "cat", "/data/caddy/pki/authorities/local/root.crt", check=False, capture=True)
     if r.returncode != 0:
@@ -1233,6 +1280,9 @@ def main() -> None:
     p.add_argument("args", nargs="*")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_curator)
+    p = sub.add_parser("digger", help="the music downloader: connection details for its server; `setup` turns on Muse's half")
+    p.add_argument("action", nargs="?", default="show", choices=["show", "setup"])
+    p.set_defaults(fn=cmd_digger)
     for name, fn in (("up", cmd_up), ("down", cmd_down), ("doctor", cmd_doctor), ("upgrade", cmd_upgrade), ("keys", cmd_keys),
                      ("ca", cmd_ca), ("users", cmd_users), ("rotate-keys", cmd_rotate_keys)):
         sub.add_parser(name).set_defaults(fn=fn)

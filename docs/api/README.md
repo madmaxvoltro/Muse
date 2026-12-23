@@ -299,6 +299,10 @@ curl -X PUT -H "$H" -H 'content-type: application/json' "$MUSE/v1/wanted/<id>" -
 The `wanted` and `new_release` webhooks push the same data the moment it appears. When the music
 shows up in Mono, the row flips to `in_library` by itself.
 
+Muse has such a tool itself: the [digger](../../services/digger/README.md) (Soulseek). It uses
+`GET /v1/digger/wanted` and `PUT /v1/digger/wanted/<id>` with its own key (`X-Muse-Digger-Key`, from
+`./muse digger`), which opens only those two calls and doesn't show whose wish something is.
+
 **Lidarr-style import list**: `GET /v1/wanted/lidarr?token=<read-only token>` returns
 `[{"MusicBrainzId", "ArtistMusicBrainzId", "ArtistName", "AlbumMusicBrainzId", "AlbumTitle"}]`.
 The token is in the URL because list importers can't send headers, so use a read-only token for

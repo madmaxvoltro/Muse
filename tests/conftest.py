@@ -27,6 +27,7 @@ DB_URL = os.environ.get("MUSE_TEST_DATABASE_URL")
 os.environ.setdefault("MUSE_DATABASE_URL", DB_URL or "postgresql://unused/none")
 os.environ["MUSE_ADAPTER_KEYS"] = "mono:mono-key,jellyfin:jf-key"
 os.environ["MUSE_ADMIN_TOKEN"] = "admin-secret"
+os.environ["MUSE_DIGGER_KEY"] = "digger-secret"
 os.environ["MUSE_QUERY_EMBEDDER"] = "none"
 os.environ["MUSE_QUERY_EMBED_MOODS"] = "0"
 os.environ["MUSE_OUTBOUND_ALLOW_PRIVATE"] = "example,cal.example"

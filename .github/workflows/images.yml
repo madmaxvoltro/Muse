@@ -33,6 +33,7 @@ jobs:
           - {name: embedding-worker, dockerfile: services/embedding-worker/Dockerfile}
           - {name: query-api, dockerfile: services/query-api/Dockerfile}
           - {name: catalog, dockerfile: services/catalog/Dockerfile}
+          - {name: digger, dockerfile: services/digger/Dockerfile}
           - {name: audio-analyzer, dockerfile: services/audio-analyzer/Dockerfile}
           - {name: scheduler, dockerfile: services/scheduler/Dockerfile}
           - {name: curator, dockerfile: services/curator/Dockerfile}
