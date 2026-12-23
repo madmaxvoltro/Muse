@@ -137,13 +137,15 @@ class Worker:
             texts.append(match.query(artist, album["title"].split("(")[0].split("[")[0]))
         limit = min(x for x in (self.cfg.max_album_bytes, self.cfg.daily_bytes) if x)
         rank = match.rank_albums if whole else match.rank_tracks
+        lossy = self.cfg.allow_lossy and job["attempts"] >= self.cfg.lossless_tries
         for text in dict.fromkeys(t for t in texts if t):
             time.sleep(max(0.0, self.last_search + self.cfg.search_gap - time.monotonic()))  # the network bans fast searchers
             self.last_search = time.monotonic()
             responses = self.slskd.search(text, self.cfg.search_seconds)
-            found = rank(responses, album, allow_lossy=self.cfg.allow_lossy, max_bytes=limit)
+            found = rank(responses, album, allow_lossy=lossy, max_bytes=limit)
             log.info("job %s: %d peers answered, %d have it", job["id"], len(responses), len(found))
             if found:
+                log.info("job %s: best is %s %s-bit %s Hz, %s kbps", job["id"], *found[0]["format"], found[0]["kbps"])
                 peers: dict[str, dict] = {}
                 for c in found:  # a peer that fails once will fail with its second folder too
                     peers.setdefault(c["username"], c)
@@ -291,6 +293,14 @@ class Worker:
             files = self._collect(job)
             if not files:
                 return self.next_peer(job, "the files didn't pass the check")
+            verdicts = [audio.check(p) for p in files.values()]
+            if "damaged" in verdicts:
+                return self.next_peer(job, "a file is damaged")
+            # Some real masters stop at 16-20 kHz too. So another peer gets a chance once; if that copy
+            # looks the same, it is the music and not the rip.
+            if verdicts.count("lossy") * 2 > len(verdicts) and not album.get("doubted") and len(job["candidates"]) > 1:
+                self.store.update(job, album={**album, "doubted": True})
+                return self.next_peer(job, "lossless on the label, but it sounds like a converted MP3")
             ready = folder / "ready"
             ready.mkdir(exist_ok=True)
             manifest_files = []

@@ -12,9 +12,12 @@ import re
 import unicodedata
 from collections import defaultdict
 from difflib import SequenceMatcher
+from statistics import median
 
 LENGTH_SLACK = 8  # seconds between MusicBrainz' length and the file's
 LOSSY_MIN_KBPS = 220  # V0 MP3 averages just above this
+ALAC_MIN_KBPS = 400  # an .m4a above this is Apple Lossless; AAC stops at 320
+LOSSLESS = 80  # tiers from here up are lossless
 
 _FEAT = re.compile(r"\s*[\(\[]?\b(?:feat\.?|ft\.?|featuring)\s.*$", re.I)
 _LEAD_NO = re.compile(r"^\s*(?:[a-d]?\d{1,3}|cd\s*\d+)(?:\s*[-._]\s*\d{1,3})?(?:\s*[-._)\]]+\s*|\s+)", re.I)
@@ -67,8 +70,12 @@ def tier(f: dict, allow_lossy: bool = True) -> int:
     ext = split_path(f["filename"])[1].rsplit(".", 1)[-1].lower()
     if ext == "flac":
         return 90 if (f.get("bitDepth") or 16) > 16 or (f.get("sampleRate") or 44100) > 48000 else 100  # CD quality saves budget
-    if ext in ("mp3", "m4a") and allow_lossy:
+    if ext in ("mp3", "m4a"):
         kbps = f.get("bitRate") or (f["size"] * 8 / 1000 / f["length"] if f.get("length") else 0)
+        if ext == "m4a" and kbps >= ALAC_MIN_KBPS:
+            return 80
+        if not allow_lossy:
+            return 0
         if kbps >= 315:
             return 60
         if kbps >= LOSSY_MIN_KBPS:
@@ -78,7 +85,7 @@ def tier(f: dict, allow_lossy: bool = True) -> int:
 
 def _peer(r: dict) -> float:
     """Free slot, short queue, fast: at most 25 points, so it never beats a better format."""
-    speed = min(10.0, math.log10(max(1, r.get("uploadSpeed") or 1)) * 1.5)
+    speed = min(10.0, math.log10(max(1, r.get("uploadSpeed") or 1)) * 10 / 7)  # full marks at 10 MB/s
     return (15 if r.get("hasFreeUploadSlot") else 0) + speed - min(20, (r.get("queueLength") or 0) / 5)
 
 
@@ -131,9 +138,9 @@ def rank_albums(responses: list[dict], album: dict, *, allow_lossy: bool = True,
                 size = sum(f["size"] for f in chosen)
                 if max_bytes and size > max_bytes:
                     continue
-                score = min(f["tier"] for f in chosen) + _peer(r) + 10 * sum(fits) / len(fits)
-                out.append(_candidate(r, chosen, score))
-    return sorted(out, key=lambda c: -c["score"])
+                worst = min(chosen, key=lambda f: f["tier"])
+                out.append(_candidate(r, chosen, album["tracks"], worst, worst["tier"] + _peer(r) + 10 * sum(fits) / len(fits)))
+    return _compare(out)
 
 
 def rank_tracks(responses: list[dict], album: dict, *, allow_lossy: bool = True, max_bytes: int = 0) -> list[dict]:
@@ -148,10 +155,37 @@ def rank_tracks(responses: list[dict], album: dict, *, allow_lossy: bool = True,
             name = split_path(f["filename"])[1]
             fit = title_fits(name, track["title"], track["artist"])
             if fit and norm(_FEAT.sub("", track["artist"])) in norm(f["filename"]):
-                out.append(_candidate(r, [f], t + _peer(r) + 10 * fit))
-    return sorted(out, key=lambda c: -c["score"])
+                out.append(_candidate(r, [f], [track], {**f, "tier": t}, t + _peer(r) + 10 * fit))
+    return _compare(out)
 
 
-def _candidate(r: dict, files: list[dict], score: float) -> dict:
-    return {"username": r["username"], "score": round(score, 1), "size": sum(f["size"] for f in files),
-            "files": [{"filename": f["filename"], "size": f["size"]} for f in files]}
+def _candidate(r: dict, files: list[dict], tracks: list[dict], worst: dict, score: float) -> dict:
+    timed = [(f["size"], f.get("length") or t["seconds"]) for f, t in zip(files, tracks) if f.get("length") or t["seconds"]]
+    ext = split_path(worst["filename"])[1].rsplit(".", 1)[-1].lower()
+    return {"username": r["username"], "score": score, "size": sum(f["size"] for f in files),
+            "files": [{"filename": f["filename"], "size": f["size"]} for f in files],
+            "tier": worst["tier"], "format": [ext, worst.get("bitDepth") or 16, worst.get("sampleRate") or 44100],
+            "kbps": round(sum(b for b, _ in timed) * 8 / 1000 / sum(s for _, s in timed)) if timed else None}
+
+
+def _compare(found: list[dict]) -> list[dict]:
+    """Best first, after comparing the lossless copies with each other. The same music in the same
+    format takes about the same space everywhere, so a copy far smaller than the rest is suspect; and
+    of the normal ones, the rip most people have is the safest choice. (A FLAC made from a good MP3 is
+    only a few percent smaller: audio.check looks for those after the download.)"""
+    groups: dict[tuple, list[dict]] = defaultdict(list)
+    for c in found:
+        if c["tier"] >= LOSSLESS and c["kbps"]:
+            groups[tuple(c["format"])].append(c)
+    for group in groups.values():
+        if len(group) < 4:  # too few to say what is normal
+            continue
+        normal = median(c["kbps"] for c in group)
+        alike = [sum(abs(o["kbps"] - c["kbps"]) <= c["kbps"] * 0.005 for o in group) for c in group]
+        for c, n in zip(group, alike):
+            c["score"] += 5 * n / max(alike)
+            if c["kbps"] < normal * 0.85:
+                c["score"] -= 30
+    for c in found:
+        c["score"] = round(c["score"], 1)
+    return sorted(found, key=lambda c: (-c["score"], c["size"]))

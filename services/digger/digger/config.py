@@ -61,6 +61,8 @@ class RunSettings:
 
     discovery: str = field(default_factory=lambda: env("DIGGER_DISCOVERY", "album"))  # album | track
     allow_lossy: bool = field(default_factory=lambda: flag("DIGGER_ALLOW_LOSSY", True))
+    # how many searches (now, 6 h, 1 day, 3 days...) must find nothing lossless before MP3/AAC will do
+    lossless_tries: int = field(default_factory=lambda: int(env("DIGGER_LOSSLESS_TRIES", "2")))
     min_score: float = field(default_factory=lambda: float(env("DIGGER_MIN_SCORE", "0")))
     parallel: int = field(default_factory=lambda: int(env("DIGGER_PARALLEL", "3")))
     stall_seconds: int = field(default_factory=lambda: int(float(env("DIGGER_STALL_MINUTES", "30")) * 60))

@@ -32,7 +32,7 @@ jobs:
       - run: psql "postgresql://postgres@127.0.0.1:5433/postgres" -c "CREATE DATABASE muse_test"
       - run: |
           pip install asyncpg cryptography fastapi httpx numpy pydantic python-multipart qdrant-client scipy \
-            "uvicorn[standard]" icalendar recurring-ical-events tzdata pytest pytest-asyncio opencv-python-headless mutagen boto3
+            "uvicorn[standard]" icalendar recurring-ical-events tzdata pytest pytest-asyncio opencv-python-headless mutagen boto3 soundfile
       - run: python -m pytest tests -q
       - name: the setup tool runs on plain Python
         run: python3 muse --help >/dev/null && python3 -c "import sys; sys.path.insert(0, 'installer'); import qr; qr.encode('x')"

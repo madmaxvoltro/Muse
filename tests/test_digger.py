@@ -12,7 +12,9 @@ from pathlib import Path
 from urllib.parse import unquote
 
 import httpx
+import numpy as np
 import pytest
+import soundfile as sf
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "services" / "digger"))
@@ -21,6 +23,7 @@ from digger.config import ImportSettings, MuseSettings, RunSettings, S3Settings 
 from digger.importer import Importer, Mono  # noqa: E402
 from digger.store import Store  # noqa: E402
 
+real_check = audio.check
 RG = "aaaaaaaa-0000-4000-8000-000000000001"
 SONGS = [("Opening", 200), ("The Second One", 180), ("Closing Time", 240)]
 
@@ -178,7 +181,8 @@ class World:
 
 
 @pytest.fixture
-def world(tmp_path):
+def world(tmp_path, monkeypatch):
+    monkeypatch.setattr(audio, "check", lambda p: "ok")  # the fake files are a header and zeros
     return World(tmp_path)
 
 
@@ -423,6 +427,60 @@ def test_dismissed_and_future_items_are_dropped(world, make):
     assert not d.store.jobs("queued")
 
 
+def test_mp3_only_after_waiting_for_lossless(world, make):
+    world.wanted, world.peers = [wanted()], [peer("mp3", "Great Album", ext="mp3", kbps=320)]
+    d = make()
+    d.sync()
+    for attempt in range(2):
+        d.start_next()
+        job = d.store.jobs("queued")[0]
+        assert job["attempts"] == attempt + 1
+        d.store.update(job, next_try=0)
+    d.start_next()
+    assert d.store.jobs("downloading")
+
+
+def test_converted_mp3_gets_one_second_opinion(world, make, monkeypatch):
+    monkeypatch.setattr(audio, "check", lambda p: "lossy")
+    world.wanted, world.peers = [wanted()], [peer(n, "Great Album") for n in "abc"]
+    d = make()
+    d.sync()
+    d.start_next()
+    world.deliver(only(world))
+    d.tick()
+    assert len(world.batches) == 2 and d.store.jobs("downloading")
+    world.deliver(list(world.batches)[1])
+    d.tick()
+    assert len(world.batches) == 2 and d.store.jobs("done")
+
+
+def _wav(path, cutoff=None, slope=False):
+    """10 s of noise; `cutoff` like an MP3 encoder, `slope` like a dull recording."""
+    n = 44100 * 10
+    spec = np.fft.rfft(np.random.default_rng(1).normal(0, 0.1, n))
+    hz = np.fft.rfftfreq(n, 1 / 44100)
+    if cutoff:
+        spec[hz > cutoff] *= 1e-4
+    if slope:
+        spec *= 10 ** (-hz / 1000 * 4 / 20)  # 4 dB per kHz
+    sf.write(path, np.fft.irfft(spec), 44100, subtype="PCM_16")
+    return path
+
+
+def test_flac_is_decoded_and_judged(tmp_path):
+    assert real_check(_wav(tmp_path / "real.flac")) == "ok"
+    assert real_check(_wav(tmp_path / "dull.flac", slope=True)) == "ok"
+    for cutoff in (16000, 19000, 20000):
+        assert real_check(_wav(tmp_path / f"{cutoff}.flac", cutoff)) == "lossy"
+    whole = (tmp_path / "real.flac").read_bytes()
+    (tmp_path / "cut.flac").write_bytes(whole[: len(whole) // 2])
+    assert real_check(tmp_path / "cut.flac") == "damaged"
+    head = bytearray(whole)
+    head[26:42] = b"x" * 16  # another MD5 than the audio has
+    (tmp_path / "md5.flac").write_bytes(head)
+    assert real_check(tmp_path / "md5.flac") == "damaged"
+
+
 # --- choosing ---
 
 ALBUM = {"artist": "The Band", "title": "Great Album", "tracks": [
@@ -437,6 +495,18 @@ def test_flac_beats_faster_mp3_and_hires():
          peer("low", "Great Album", ext="mp3", kbps=128)]
     assert [c["username"] for c in match.rank_albums(r, ALBUM)] == ["cd", "hires", "mp3"]
     assert [c["username"] for c in match.rank_albums(r, ALBUM, allow_lossy=False)] == ["cd", "hires"]
+
+
+def test_copies_are_compared_with_each_other():
+    r = [peer(f"p{i}", "Great Album", size=20_000_000 + i * 1000, speed=10**6) for i in range(5)]
+    r += [peer("fake", "Great Album", size=11_000_000, speed=10**7), peer("odd", "Great Album", size=21_000_000, speed=10**6)]
+    order = [c["username"] for c in match.rank_albums(r, ALBUM)]
+    assert order[0] == "p0" and order[-2:] == ["odd", "fake"]
+
+
+def test_apple_lossless_is_lossless_but_aac_is_not():
+    r = [peer("alac", "Great Album", ext="m4a", kbps=900), peer("aac", "Great Album", ext="m4a", kbps=256)]
+    assert [c["username"] for c in match.rank_albums(r, ALBUM, allow_lossy=False)] == ["alac"]
 
 
 def test_incomplete_or_wrong_length_albums_are_refused():
